@@ -1,0 +1,11 @@
+# Secrets: never commit
+.env
+
+# Local data (rebuilt by fetch.py)
+*.duckdb
+*.duckdb.wal
+
+# Python
+__pycache__/
+.ipynb_checkpoints/
+.venv/
