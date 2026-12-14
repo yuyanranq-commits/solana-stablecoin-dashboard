@@ -22,7 +22,7 @@ Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO tre
 - **EURCV** trades about **$28M a day** across all markets, yet has **no Solana pool**.
 - **32 of the 62** trade less than $100K a day anywhere; **20 of the 62** cannot be sold even for $100 through Jupiter.
 
-All counts are out of the 62 long-tail coins checked (64 including the references USDC and USDT). The app shows the current numbers; the list above is a dated snapshot.
+All counts are out of the 62 long-tail coins checked (64 including the references USDC and USDT). The app shows the current numbers, with the time of the last data refresh at the top of the page; the list above is a dated snapshot.
 
 ## Screenshots
 
@@ -56,8 +56,8 @@ Streamlit app
 
 1. **Which coins.** Every coin in CoinGecko's stablecoin category that lists a Solana address. No market-cap cut-off, so coins that already lost their peg stay in (no survivorship bias). Each coin's treatment (USD, other currency, yield-bearing, or left out with a reason) comes from CoinGecko's official categories plus a manual review in `review.csv`. A newly listed coin that has not been reviewed is shown as "not reviewed yet", never dropped silently.
 2. **Price check** (`sql/01_peg.sql`, `sql/05_drawdown.sql`). Share of days in the last year more than 0.5% away from the target. The target is $1 for USD coins and that day's exchange rate for other currencies; yield-bearing coins are compared with their own previous high, since they are meant to rise.
-3. **Liquidity on Solana** (`sql/03_liquidity.sql`). A pool holds two coins, and a seller can only take the other one, so only the other side of each pool counts (exit liquidity). On top of that, Jupiter is asked what a real $100 sale returns.
-4. **Who holds it** (`sql/04_whales.sql`). CoinGecko's top 40 holders are split into labeled holders, program-controlled addresses (pools and vaults, detected because their address is off the ed25519 curve) and unidentified wallets. The largest unidentified wallet gets a stress test: how much of it Jupiter could sell within 2%. This is shown, not graded (see Limitations).
+3. **Liquidity on Solana** (`sql/03_liquidity.sql`). A pool holds two coins, and a seller can only take the other one, so only the other side of each pool counts (exit liquidity). Exit liquidity is the size of what is there to sell into, not an amount you are guaranteed to receive at today's price; for a size-specific check, Jupiter is asked what a real $100 sale returns.
+4. **Who holds it** (`sql/04_whales.sql`). CoinGecko's top 40 holders are split into labeled holders, program-controlled addresses (addresses off the ed25519 curve: no private key exists for them, so only a program can move their tokens; this is a heuristic on the address itself, and which program it is, a pool or a vault, is not verified) and unidentified wallets. The largest unidentified wallet gets a stress test: how much of it Jupiter could sell within 2%. It tests a hypothetical sale and does not predict that anyone will sell; it is shown, not graded (see Limitations).
 5. **One row per coin** (`sql/06_health.sql`), then `app.py` assigns the grades.
 
 ## Grades and thresholds
@@ -70,7 +70,7 @@ Streamlit app
 A coin passes when both checks are Pass. Why these numbers:
 
 - **0.5% band**: USDC and USDT never moved more than about 0.25% from $1 over the year, so 0.5% leaves room for normal noise.
-- **$100K daily volume**: the same level as the liquidity screen S&P uses for its digital asset indices. Below it, a price is often a stale quote.
+- **$100K daily volume**: the three-month median daily value traded that S&P's digital asset indices have long required for eligibility. It is used here as an independent research threshold, not to replicate S&P's current methodology. Below it, a price is often a stale quote.
 - **2% / $98**: the usual market-depth yardstick (how much can be sold while moving the price at most 2%).
 - **1% / 5% of days, $1M / $100K exit liquidity**: research-defined cut-offs for this project. They live at the top of `app.py`, so anyone can change them and see how the results move.
 
@@ -93,7 +93,7 @@ A coin passes when both checks are Pass. Why these numbers:
 - **Solana DEX pools** (through CoinGecko's on-chain API): exit liquidity is measured on Solana only.
 - **Solana RPC** `getTokenSupply`: each token's supply and decimals on Solana (value on Solana = supply × price).
 - **Jupiter quote API** (Solana's main swap router): what a $100 sale returns, and how much of the largest unidentified wallet could be sold within 2%. Only quotes are requested; nothing is traded.
-- **Solana address math**: program-derived addresses (pools, vaults) lie off the ed25519 curve, so they can be told apart from personal wallets without any extra API call.
+- **Solana address math**: program-derived addresses (used for pools, vaults, escrows) lie off the ed25519 curve, so no private key exists for them. This heuristic separates them from personal wallets without any extra API call; it does not verify which program owns the account.
 
 ## Run it yourself
 

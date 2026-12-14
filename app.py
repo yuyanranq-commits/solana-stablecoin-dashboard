@@ -34,7 +34,7 @@ RETAIL_MIN_OUT = 98                          # selling $100 through Jupiter must
                                              # (the same 2% yardstick), otherwise liquidity fails
 MIN_DAYS = 30                                # fewer days of price history than this: too new to judge
 MIN_MEDIAN_VOLUME = 100_000                  # 90-day median daily volume (USD) needed to grade the peg
-                                             # (same level as S&P Digital Assets Indices' liquidity screen)
+                                             # (the median daily value traded S&P's digital asset indices have long required)
 
 # Status colors (each grade is also shown as a word, never by color alone)
 GRADE_STYLE = {"Pass": "#0aac23", "Watch": "#fbb315", "Fail": "#dc3c3d", "Thin trading": "#9c9c9c",
@@ -230,14 +230,15 @@ st.markdown(
     f"coins and that day's exchange rate for other currencies (derived from CoinGecko's bitcoin prices in each "
     f"currency). Yield-bearing coins should only go up, so for them it counts days more than {OFFPEG_BAND:.1%} "
     f"below their own previous high. If the 90-day median daily trading volume is under "
-    f"{money(MIN_MEDIAN_VOLUME)} (the liquidity screen S&P uses for its digital asset indices), the price "
+    f"{money(MIN_MEDIAN_VOLUME)} (the level S&P's digital asset indices have long required), the price "
     f"is too thin to trust, so the coin is marked **Thin trading** instead of graded. A coin with less than {MIN_DAYS} days of price "
     f"history is marked **Too new**. Price and volume cover "
     f"all markets and chains, so Thin trading means the coin barely trades anywhere, not just on Solana.\n"
     f"- **Liquidity on Solana**: could you actually sell it on Solana? A pool holds two coins, and when you sell you can "
     f"only take the other one, so we count only the other side of each pool (exit liquidity). Pass at "
     f"{money(DEPTH_PASS)} or more, Fail under {money(DEPTH_FAIL)}. It also fails if selling $100 through "
-    f"Jupiter returns less than ${RETAIL_MIN_OUT}, or Jupiter finds no route at all. A Fail is about the "
+    f"Jupiter returns less than ${RETAIL_MIN_OUT}, or Jupiter finds no route at all. Exit liquidity is what is there "
+    f"to sell into, not an amount you are guaranteed to receive; the $100 quote is the real-trade check. A Fail is about the "
     f"Solana version only: the coin may trade well on other chains, but leaving from Solana then means "
     f"bridging it or redeeming it with the issuer, which costs extra time and fees.\n\n"
     f"The holder columns are information only, not graded (see the stress test below). Holder labels are "
@@ -383,8 +384,9 @@ if health is not None and "exit_status" in health.columns:
         "sold everything on Solana, could the market take it?\n\n"
         "**Which wallet is tested.** We start from CoinGecko's top 40 holders of the coin and remove two kinds "
         "of address: holders CoinGecko labels (exchanges, protocols, issuers), and program-controlled addresses "
-        "(pools, vaults, escrows: no private key controls them, which we can tell from the address itself; "
-        "they are the market, not a seller). The largest wallet left is tested. Jupiter quotes how much of it "
+        "(pools, vaults, escrows: addresses off the ed25519 curve, so no private key exists for them; this is a heuristic "
+        "on the address itself, and which program owns them is not verified; "
+        "most are part of the market rather than a seller). The largest wallet left is tested. Jupiter quotes how much of it "
         "could be sold while losing at most 2%.\n\n"
         "**How to read the chart.** Each dot is one coin.\n"
         "- **Left to right**: how much that wallet holds, in US dollars. Each grid line is 10 times more.\n"
@@ -444,8 +446,8 @@ if health is not None and "exit_status" in health.columns:
         if mostly_program:
             st.markdown(f"**Over half of the supply sits in program-controlled addresses** "
                         f"({len(mostly_program)}): " + ", ".join(mostly_program)
-                        + ". Counting these as whales would be wrong: they are pools and vaults, "
-                        "the market itself.")
+                        + ". Counting these as whales would be misleading: they are mostly pools and vaults, "
+                        "part of the market itself.")
 else:
     st.info("Holder data is not available in this snapshot.")
 
