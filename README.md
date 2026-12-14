@@ -14,13 +14,13 @@ Data by [CoinGecko API](https://www.coingecko.com/en/api).
 
 Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO treasurer choosing where to park funds, a merchant asked to accept a new stablecoin, or a user who received one. Price charts alone say a coin is fine; this app checks whether you could get your dollar back.
 
-## What it found (2026-12-13 snapshot)
+## What it found (2026-12-14 snapshot)
 
 - Only **8 of 62** long-tail stablecoins on Solana pass both checks.
-- **USDP** stayed close to $1 all year, but selling **$100** of it on Solana returns **$54**.
+- **USDP** stayed close to $1 all year, but on Solana the side you can sell into holds only **$917**; a **$100** sale returned **$54** on 12-13 and found no route on 12-14.
 - **USAD**'s pools look like **$1.05M**, but the side you can sell into holds **$28**.
 - **EURCV** trades about **$28M a day** across all markets, yet has **no Solana pool**.
-- **32 of 64** coins trade less than $100K a day anywhere; **18** cannot be sold even for $100 through Jupiter.
+- **32 of 64** coins trade less than $100K a day anywhere; **20** cannot be sold even for $100 through Jupiter.
 
 The app shows the current numbers; the list above is a dated snapshot.
 
