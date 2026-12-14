@@ -20,9 +20,24 @@ Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO tre
 - **USDP** stayed close to $1 all year, but on Solana the side you can sell into holds only **$917**; a **$100** sale returned **$54** on 12-13 and found no route on 12-14.
 - **USAD**'s pools look like **$1.05M**, but the side you can sell into holds **$28**.
 - **EURCV** trades about **$28M a day** across all markets, yet has **no Solana pool**.
-- **32 of 64** coins trade less than $100K a day anywhere; **20** cannot be sold even for $100 through Jupiter.
+- **32 of the 62** trade less than $100K a day anywhere; **20 of the 62** cannot be sold even for $100 through Jupiter.
 
-The app shows the current numbers; the list above is a dated snapshot.
+All counts are out of the 62 long-tail coins checked (64 including the references USDC and USDT). The app shows the current numbers; the list above is a dated snapshot.
+
+## Screenshots
+
+![Health table](docs/2_health_table.png)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/3_risk_matrix.png" alt="Risk matrix: price check x liquidity on Solana"></td>
+    <td width="50%"><img src="docs/4_stress_test.png" alt="Stress test: could the largest unidentified wallet get out?"></td>
+  </tr>
+  <tr>
+    <td><b>Risk matrix</b>: coins that hold $1 but cannot be sold on Solana sit in the top-right cells.</td>
+    <td><b>Stress test</b>: how much of the largest unidentified wallet could be sold within 2%.</td>
+  </tr>
+</table>
 
 ## How it works
 
@@ -114,12 +129,6 @@ python -m streamlit run app.py
 | `labels.py` | Rebuilds the official labels (writes `review_new.csv`, never overwrites the review) |
 | `findings.md` | Key findings shown at the top of the app |
 | `check_key.py`, `check_jupiter.py` | Quick checks that the CoinGecko key and the Jupiter API answer |
-
-## Screenshots
-
-![Health table](docs/2_health_table.png)
-![Risk matrix](docs/3_risk_matrix.png)
-![Stress test](docs/4_stress_test.png)
 
 ## Limitations
 

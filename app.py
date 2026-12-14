@@ -167,9 +167,10 @@ if not glob.glob(os.path.join(SNAPSHOT_DIR, "*.parquet")):
     st.stop()
 
 meta = df(con, "select * from meta order by fetched_at desc limit 1")
-fetched = pd.to_datetime(meta["fetched_at"].iloc[0]).strftime("%Y-%m-%d %H:%M UTC")
+fetched = pd.to_datetime(meta["fetched_at"].iloc[0], utc=True).strftime("%Y-%m-%d %H:%M UTC")  # always UTC
 age_h = (pd.Timestamp.now(tz="UTC") - pd.to_datetime(meta["fetched_at"].iloc[0], utc=True)).total_seconds() / 3600
-st.caption(f"Data updated {fetched} ({age_h:.0f} hours ago; refreshed automatically every 6 hours) · "
+age_text = "less than 1 hour ago" if age_h < 1 else f"{age_h:.0f} hour{'' if round(age_h) == 1 else 's'} ago"
+st.caption(f"Data updated {fetched} ({age_text}; refreshed automatically every 6 hours) · "
            f"{CG_CREDIT} · Solana on-chain supply via Solana RPC · Exit quotes via Jupiter")
 
 latest = df(con, """
