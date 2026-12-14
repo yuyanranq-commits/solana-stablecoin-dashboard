@@ -135,6 +135,9 @@ def add_grades(h):
         no_route = h["retail_status"] == "NO_ROUTE"
         big_loss = h["retail_usdc_out"].notna() & (h["retail_usdc_out"] < RETAIL_MIN_OUT)
         h.loc[no_route | big_loss, "liquidity_grade"] = "Fail"
+        # Pass needs a real $100 quote too: if it could not be fetched, liquidity is at most Watch
+        no_quote = ~h["retail_status"].isin(["OK", "NO_ROUTE"])
+        h.loc[no_quote & (h["liquidity_grade"] == "Pass"), "liquidity_grade"] = "Watch"
     # Overall result = price + liquidity. Holders are shown for information only: without verified
     # labels, the largest unidentified wallet of a big coin is often its issuer or a custodian.
     checks = ["peg_grade", "liquidity_grade"]
@@ -237,7 +240,7 @@ st.markdown(
     f"- **Liquidity on Solana**: could you actually sell it on Solana? A pool holds two coins, and when you sell you can "
     f"only take the other one, so we count only the other side of each pool (exit liquidity). Pass at "
     f"{money(DEPTH_PASS)} or more, Fail under {money(DEPTH_FAIL)}. It also fails if selling $100 through "
-    f"Jupiter returns less than ${RETAIL_MIN_OUT}, or Jupiter finds no route at all. Exit liquidity is what is there "
+    f"Jupiter returns less than ${RETAIL_MIN_OUT}, or Jupiter finds no route at all; a Pass needs both. Exit liquidity is what is there "
     f"to sell into, not an amount you are guaranteed to receive; the $100 quote is the real-trade check. A Fail is about the "
     f"Solana version only: the coin may trade well on other chains, but leaving from Solana then means "
     f"bridging it or redeeming it with the issuer, which costs extra time and fees.\n\n"

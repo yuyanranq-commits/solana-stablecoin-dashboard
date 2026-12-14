@@ -28,6 +28,8 @@ All counts are out of the 62 long-tail coins checked (64 including the reference
 
 ![Health table](docs/2_health_table.png)
 
+Each row is one stablecoin, with the price check and the Solana liquidity check graded separately, so you can see exactly why a coin passes, needs a closer look, or fails.
+
 <table>
   <tr>
     <td width="50%"><img src="docs/3_risk_matrix.png" alt="Risk matrix: price check x liquidity on Solana"></td>
@@ -57,15 +59,17 @@ Streamlit app
 1. **Which coins.** Every coin in CoinGecko's stablecoin category that lists a Solana address. No market-cap cut-off, so coins that already lost their peg stay in (no survivorship bias). Each coin's treatment (USD, other currency, yield-bearing, or left out with a reason) comes from CoinGecko's official categories plus a manual review in `review.csv`. A newly listed coin that has not been reviewed is shown as "not reviewed yet", never dropped silently.
 2. **Price check** (`sql/01_peg.sql`, `sql/05_drawdown.sql`). Share of days in the last year more than 0.5% away from the target. The target is $1 for USD coins and that day's exchange rate for other currencies; yield-bearing coins are compared with their own previous high, since they are meant to rise.
 3. **Liquidity on Solana** (`sql/03_liquidity.sql`). A pool holds two coins, and a seller can only take the other one, so only the other side of each pool counts (exit liquidity). Exit liquidity is the size of what is there to sell into, not an amount you are guaranteed to receive at today's price; for a size-specific check, Jupiter is asked what a real $100 sale returns.
-4. **Who holds it** (`sql/04_whales.sql`). CoinGecko's top 40 holders are split into labeled holders, program-controlled addresses (addresses off the ed25519 curve: no private key exists for them, so only a program can move their tokens; this is a heuristic on the address itself, and which program it is, a pool or a vault, is not verified) and unidentified wallets. The largest unidentified wallet gets a stress test: how much of it Jupiter could sell within 2%. It tests a hypothetical sale and does not predict that anyone will sell; it is shown, not graded (see Limitations).
+4. **Who holds it** (`sql/04_whales.sql`). CoinGecko's top 40 holders are split into labeled holders, program-controlled addresses (program-derived addresses, PDAs, which lie off the ed25519 curve: no private key exists for them, so only a program can move their tokens; this is a heuristic on the address itself, and which program it is, a pool or a vault, is not verified) and unidentified wallets. The largest unidentified wallet gets a stress test: how much of it Jupiter could sell within 2%. It tests a hypothetical sale and does not predict that anyone will sell; it is shown, not graded (see Limitations).
 5. **One row per coin** (`sql/06_health.sql`), then `app.py` assigns the grades.
 
 ## Grades and thresholds
 
 | Check | Pass | Watch | Fail | Not graded |
 |---|---|---|---|---|
-| Price: share of off-target days (> 0.5% away) | under 1% | 1-5% | over 5% | **Thin trading**: 90-day median daily volume under $100K. **Too new**: under 30 days of prices |
+| Price: share of off-target days (> 0.5% away) | under 1% | 1-5% | over 5% | **Thin trading**: 90-day median daily volume (all markets, not only Solana) under $100K. **Too new**: under 30 days of prices |
 | Liquidity on Solana: exit liquidity | $1M or more | $100K-$1M | under $100K, or a $100 sale returns under $98, or Jupiter finds no route | |
+
+Liquidity passes only when both hold: exit liquidity of $1M or more **and** a $100 Jupiter sale that returns at least $98. If either condition fails, liquidity fails; if the quote could not be fetched, liquidity is at most Watch.
 
 A coin passes when both checks are Pass. Why these numbers:
 
