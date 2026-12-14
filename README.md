@@ -2,7 +2,7 @@
 
 **Before you hold or accept a Solana stablecoin other than USDC or USDT, check two things: does it hold its peg, and can you actually sell it on Solana?**
 
-- **Live app:** LIVE_APP_URL
+- **Live app:** https://solana-stablecoin-health.streamlit.app/
 - **Demo video (3 min):** DEMO_VIDEO_URL
 - Built for the CoinGecko × Superteam "Long Tail" hackathon (Analytics, Data & Media track), December 2026.
 
