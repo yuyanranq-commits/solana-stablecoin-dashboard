@@ -1,11 +1,11 @@
-# Refresh the data snapshot once a day, so the dashboard always shows data less than a day old.
+# Refresh the data snapshot every 6 hours, so the dashboard never shows data older than about 6 hours.
 # Needs a repository secret named COINGECKO_API_KEY (Settings -> Secrets and variables -> Actions).
 # It does NOT run labels.py, so the manual review in review.csv is never overwritten.
-name: Daily data refresh
+name: Data refresh
 
 on:
   schedule:
-    - cron: "17 10 * * *"   # every day at 10:17 UTC (about 5 am in New York)
+    - cron: "17 */6 * * *"  # 00:17, 06:17, 12:17 and 18:17 UTC
   workflow_dispatch:         # also lets you run it by hand from the Actions tab
 
 permissions:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60      # a full run takes about 15-20 minutes
     steps:
       - uses: actions/checkout@v4
 
@@ -40,5 +40,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add snapshot
           git diff --cached --quiet && echo "No changes" && exit 0
-          git commit -m "Daily data refresh"
+          git commit -m "Data refresh"
           git push

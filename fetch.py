@@ -1,17 +1,21 @@
 """
-Solana Long-Tail Stablecoin Health Check: data fetcher.
+Solana Long-Tail Stablecoin Health Check: data fetcher (step 1 of the pipeline).
 
-Question: beyond USDC/USDT, which stablecoins on Solana are safe to hold?
-  - Peg:          how often and how far does the price leave $1?
-  - Liquidity:    how much can you sell on Solana DEXes?
-  - Concentration: how much do the top 10 wallets hold?
+Question: if I hold a Solana stablecoin other than USDC/USDT, can I get my dollar back?
+To answer it, this script collects four kinds of data for every stablecoin that has a Solana version:
 
-Sources
-- CoinGecko API (key in .env): stablecoin list, Solana mint addresses,
-  365-day price history, Solana DEX pools, holder data
-- Solana RPC (free, no key): on-chain supply of each mint
-Run:    python fetch.py
-Output: stablecoins.duckdb (tables listed at the bottom of this file)
+  Step 1  Which stablecoins exist on Solana            CoinGecko coin list
+  Step 2  Did the price stay at its target?            CoinGecko daily prices (+ exchange rates for non-USD coins)
+  Step 3  Is there money on Solana to sell into?       CoinGecko pools, then each pool's two sides
+  Step 4  Who holds the coin?                          CoinGecko holder count and top 40 holders
+  Step 5  How much exists on Solana?                   Solana RPC token supply
+  Step 6  What would a real sale return?               Jupiter quotes for a $100 sale and the largest wallet
+
+Everything is saved to stablecoins.duckdb with a fetched_at time, so each run adds a new batch
+and the SQL always reads the latest one. The grading itself happens later, in SQL and app.py.
+
+Run:    python fetch.py        (needs COINGECKO_API_KEY in .env)
+Output: stablecoins.duckdb     (tables listed at the bottom of this file)
 """
 
 import os
@@ -37,10 +41,19 @@ else:
     CG_HEADER = "x-cg-pro-api-key"
 SOLANA_RPC = "https://api.mainnet-beta.solana.com"
 
-# Keep every coin here and filter in SQL, so the filter is visible and easy to change.
-# A high threshold here would drop depegged or dying coins (survivorship bias).
+# Jupiter finds the best route across all Solana DEXes. We only ask for quotes; nothing is traded.
+JUP_KEY = os.getenv("JUPITER_API_KEY", "").strip()
+JUP_QUOTE = ("https://api.jup.ag/swap/v1/quote" if JUP_KEY
+             else "https://lite-api.jup.ag/swap/v1/quote")
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+NO_ROUTE_CODES = {"COULD_NOT_FIND_ANY_ROUTE", "NO_ROUTES_FOUND", "ROUTE_NOT_FOUND",
+                  "TOKEN_NOT_TRADABLE", "NOT_TRADABLE"}
+
+# No market-cap cut-off: coins that already lost their peg must stay in, or the results would only
+# show survivors. Any filtering happens later in SQL, where it is visible.
 MIN_MARKET_CAP = 0
-# Seconds between calls. Demo allows about 30 calls a minute, Analyst far more.
+# Wait between calls so we stay under CoinGecko's rate limit.
 PAUSE = 2.1 if CG_PLAN == "demo" else 0.3
 
 NOW = datetime.now(timezone.utc)
@@ -48,7 +61,7 @@ N_ALL_STABLECOINS = None  # set by fetch_stablecoins()
 
 
 def cg(path, **params):
-    """GET a CoinGecko endpoint and return JSON."""
+    """Ask one CoinGecko endpoint and return its answer. Every CoinGecko request goes through here."""
     r = requests.get(
         f"{CG_BASE}{path}",
         params=params,
@@ -63,6 +76,39 @@ def cg(path, **params):
     return r.json()
 
 
+# ---------- Helper: is an address a person's wallet or a program (pool, vault)? ----------
+# Logic: a normal wallet address is a public key, which is always a point on the ed25519 curve.
+# An address controlled by a program (a DEX pool, a lending vault) is deliberately chosen OFF the curve,
+# so no private key exists for it. Checking the curve tells the two apart without any network call.
+# Why it matters: a pool in the top-holder list is the market itself, not a holder who could sell.
+
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_P = 2 ** 255 - 19
+_D = (-121665 * pow(121666, _P - 2, _P)) % _P
+
+
+def _b58decode(s):
+    n = 0
+    for ch in s:
+        n = n * 58 + _B58.index(ch)
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    return b"\x00" * (len(s) - len(s.lstrip("1"))) + raw
+
+
+def is_program_controlled(address):
+    """True = program-controlled (off the curve), False = normal wallet, None = not a valid address."""
+    try:
+        b = _b58decode(str(address))
+    except ValueError:
+        return None
+    if len(b) != 32:
+        return None
+    y = (int.from_bytes(b, "little") & ((1 << 255) - 1)) % _P
+    x2 = (y * y - 1) * pow((_D * y * y + 1) % _P, _P - 2, _P) % _P
+    on_curve = x2 == 0 or pow(x2, (_P - 1) // 2, _P) == 1
+    return not on_curve
+
+
 def to_float(x):
     try:
         return float(x)
@@ -70,13 +116,16 @@ def to_float(x):
         return None
 
 
-# ---------- 1. Which stablecoins live on Solana ----------
+# ---------- Step 1: which stablecoins exist on Solana ----------
+# Logic: take every coin in CoinGecko's "stablecoins" category, then keep the ones that list a
+# Solana address (mint). The total count is kept for the top of the funnel in the app.
 
 def fetch_stablecoins():
-    """Stablecoins from CoinGecko that have a Solana mint address."""
-    print("Step 1/5: stablecoin list ...", flush=True)
+    print("Step 1/6: stablecoin list ...", flush=True)
     markets = []
-    for page in (1, 2):
+    page = 0
+    while True:                       # page until CoinGecko returns a short page
+        page += 1
         batch = cg("/coins/markets", vs_currency="usd", category="stablecoins",
                    per_page=250, page=page)
         markets += batch
@@ -106,10 +155,13 @@ def fetch_stablecoins():
     return pd.DataFrame(rows)
 
 
-# ---------- 2. Peg: daily price history ----------
+# ---------- Step 2: did the price stay at its target? ----------
+# Logic: one year of daily prices and daily trading volume per coin. The price shows whether the coin
+# held its peg; the volume shows whether that price can be trusted (a coin nobody trades keeps an
+# old price). Both cover all markets and chains, not only Solana.
 
 def fetch_price_history(coins):
-    print("Step 2/5: price history ...", flush=True)
+    print("Step 2/6: price history ...", flush=True)
     rows = []
     for _, c in coins.iterrows():
         try:
@@ -118,7 +170,6 @@ def fetch_price_history(coins):
         except requests.RequestException as e:
             print("  price history failed:", c["id"], e)
             continue
-        # 24h trading volume (all markets) for each day, used to spot thin trading
         volumes = {datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date(): v
                    for ms, v in data.get("total_volumes", [])}
         for ms, price in data.get("prices", []):
@@ -134,36 +185,129 @@ def fetch_price_history(coins):
     return df.drop_duplicates(["id", "date"], keep="last")
 
 
-# ---------- 3. Liquidity: top Solana DEX pools for each mint ----------
+# ---------- Step 2b: exchange rates, so a euro coin is compared with the euro, not with $1 ----------
+# Logic: CoinGecko prices bitcoin in every currency. Bitcoin's USD price divided by its price in
+# currency X gives how many dollars one unit of X was worth that day.
+
+FX_CURRENCIES = ["eur", "gbp", "chf", "aud", "jpy", "idr", "try", "sgd",
+                 "brl", "cad", "ngn", "mxn", "myr", "zar"]
+
+
+def fetch_fx_rates():
+    print("Step 2b/6: exchange rates ...", flush=True)
+
+    def btc_prices(vs):
+        data = cg("/coins/bitcoin/market_chart", vs_currency=vs, days=365, interval="daily")
+        out = {}
+        for ms, price in data.get("prices", []):
+            out[datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date()] = price
+        return out
+
+    try:
+        btc_usd = btc_prices("usd")
+    except requests.RequestException as e:
+        print("  exchange rates failed:", e)
+        return pd.DataFrame()
+    rows = []
+    for cur in FX_CURRENCIES:
+        try:
+            btc_x = btc_prices(cur)
+        except requests.RequestException as e:
+            print("  exchange rate failed:", cur, e)
+            continue
+        for day, p in btc_x.items():
+            if day in btc_usd and p:
+                rows.append({"currency": cur.upper(), "date": day, "usd_per_unit": btc_usd[day] / p})
+    return pd.DataFrame(rows)
+
+
+# ---------- Step 3: is there money on Solana to sell into? ----------
+# Logic: a pool holds two coins. When you sell coin A, you can only take the OTHER coin out of the pool,
+# so the useful number is the value of the other side, not the pool's total.
+# CoinGecko gives us each coin's pools first, and each pool's two sides from a second endpoint.
+
+def pool_composition(addresses):
+    """USD value of each side of each pool, asked 30 pools at a time."""
+    out = {}
+    for i in range(0, len(addresses), 30):
+        chunk = addresses[i:i + 30]
+        try:
+            data = cg(f"/onchain/networks/solana/pools/multi/{','.join(chunk)}",
+                      include_composition="true")
+        except requests.RequestException as e:
+            print("  pool composition failed:", e)
+            continue
+        for p in data.get("data", []):
+            a = p.get("attributes", {})
+            out[a.get("address")] = (to_float(a.get("base_token_liquidity_usd")),
+                                     to_float(a.get("quote_token_liquidity_usd")))
+    return out
+
 
 def fetch_pools(coins):
-    print("Step 3/5: Solana DEX pools ...", flush=True)
+    print("Step 3/6: Solana DEX pools ...", flush=True)
     rows = []
     for _, c in coins.iterrows():
         try:
             data = cg(f"/onchain/networks/solana/tokens/{c['mint']}/pools")
+            if not data.get("data"):  # an empty answer is sometimes temporary, so ask once more
+                time.sleep(2)
+                data = cg(f"/onchain/networks/solana/tokens/{c['mint']}/pools")
+                if not data.get("data"):
+                    print("  no pools returned:", c["id"], flush=True)
         except requests.RequestException as e:
             print("  pools failed:", c["id"], e)
             continue
+        our_token = f"solana_{c['mint']}"
         for p in data.get("data", []):
             a = p.get("attributes", {})
-            dex = p.get("relationships", {}).get("dex", {}).get("data", {}).get("id")
+            rel = p.get("relationships", {})
             rows.append({
                 "id": c["id"],
                 "pool_address": a.get("address"),
                 "pool_name": a.get("name"),
-                "dex": dex,
+                "dex": (rel.get("dex") or {}).get("data", {}).get("id"),
                 "reserve_usd": to_float(a.get("reserve_in_usd")),
                 "volume_24h_usd": to_float((a.get("volume_usd") or {}).get("h24")),
-                "fetched_at": NOW,
+                "_base_id": (rel.get("base_token") or {}).get("data", {}).get("id"),
+                "_quote_id": (rel.get("quote_token") or {}).get("data", {}).get("id"),
+                "_our_token": our_token,
             })
-    return pd.DataFrame(rows)
+
+    # Now fill in each pool's two sides and keep the side that is not our coin
+    addresses = sorted({r["pool_address"] for r in rows if r["pool_address"]})
+    comp = pool_composition(addresses)
+    found = 0
+    for r in rows:
+        base_usd, quote_usd = comp.get(r["pool_address"], (None, None))
+        if r["_base_id"] == r["_our_token"]:
+            other_side = quote_usd
+        elif r["_quote_id"] == r["_our_token"]:
+            other_side = base_usd
+        else:
+            other_side = None
+        found += other_side is not None
+        r.update({"base_token_liquidity_usd": base_usd,
+                  "quote_token_liquidity_usd": quote_usd,
+                  "other_side_usd": other_side,
+                  "fetched_at": NOW})
+        for k in ("_base_id", "_quote_id", "_our_token"):
+            del r[k]
+    print(f"  {len(rows)} pools; other side known for {found}", flush=True)
+    if rows and found == 0:  # a data problem we want to notice right away
+        print("  WARNING: no pool composition returned - exit liquidity will be empty", flush=True)
+    cols = ["id", "pool_address", "pool_name", "dex", "reserve_usd", "base_token_liquidity_usd",
+            "quote_token_liquidity_usd", "other_side_usd", "volume_24h_usd", "fetched_at"]
+    return pd.DataFrame(rows, columns=cols)
 
 
-# ---------- 4. Concentration: holder count and top-10 share ----------
+# ---------- Step 4: who holds the coin? ----------
+# Logic: the holder count and top-10 share are shown for reference. The top 40 holders, with
+# CoinGecko's labels (exchange, protocol, issuer), let us find the largest holder whose identity is
+# unknown: the one whose sale could hurt everyone else.
 
 def fetch_holders(coins):
-    print("Step 4/5: holders ...", flush=True)
+    print("Step 4/6: holders ...", flush=True)
     rows = []
     for _, c in coins.iterrows():
         try:
@@ -182,10 +326,176 @@ def fetch_holders(coins):
     return pd.DataFrame(rows)
 
 
-# ---------- 5. Solana: on-chain supply of each mint ----------
+
+def fetch_top_holders(coins):
+    print("Step 4b/6: top 40 holders ...", flush=True)
+    if CG_PLAN == "demo":
+        print("  skipped: top holders need an Analyst key", flush=True)
+        return pd.DataFrame()
+    rows = []
+    for _, c in coins.iterrows():
+        try:
+            data = cg(f"/onchain/networks/solana/tokens/{c['mint']}/top_holders", holders=40)
+        except requests.RequestException as e:
+            print("  top holders failed:", c["id"], e)
+            continue
+        for h in (data.get("data", {}).get("attributes", {}).get("holders") or []):
+            rows.append({
+                "id": c["id"],
+                "rank": h.get("rank"),
+                "address": h.get("address"),
+                "label": h.get("label"),
+                "program_controlled": is_program_controlled(h.get("address")),
+                "amount": to_float(h.get("amount")),
+                "pct": to_float(h.get("percentage")),
+                "value_usd": to_float(h.get("value")),
+                "fetched_at": NOW,
+            })
+    return pd.DataFrame(rows)
+
+
+# ---------- Step 6: what would a real sale return? (Jupiter quotes) ----------
+# Logic: pool sizes do not say how much a sale really returns, so we ask Jupiter directly.
+#   Retail test: sell $100 of the coin for USDC. A normal user should get about $100 back.
+#   Stress test: take the largest holder that is not labeled and not a program, and check how much
+#                of its holding could be sold while losing at most 2% (100%, 50%, 25%, 10%, 1%).
+
+def jupiter_quote(input_mint, output_mint, raw_amount, restrict=True):
+    """Ask Jupiter for one quote. Returns (status, amount out, price impact).
+    status: OK | NO_ROUTE (no way to sell) | RATE_LIMITED | DATA_UNAVAILABLE"""
+    params = {"inputMint": input_mint, "outputMint": output_mint, "amount": str(raw_amount),
+              "slippageBps": 50, "restrictIntermediateTokens": "true" if restrict else "false"}
+    headers = {"x-api-key": JUP_KEY} if JUP_KEY else {}
+    for attempt in range(3):
+        try:
+            r = requests.get(JUP_QUOTE, params=params, headers=headers, timeout=30)
+        except requests.RequestException:
+            time.sleep(2)
+            continue
+        time.sleep(1.1)  # stay under the public rate limit
+        if r.status_code == 429:
+            time.sleep(5)
+            continue
+        try:
+            body = r.json()
+        except ValueError:
+            return "DATA_UNAVAILABLE", None, None
+        if r.ok and "outAmount" in body:
+            return "OK", int(body["outAmount"]), to_float(body.get("priceImpactPct"))
+        code = str(body.get("errorCode") or "")
+        text = str(body.get("error") or "").lower()
+        if code in NO_ROUTE_CODES or "route" in text or "not tradable" in text:
+            return "NO_ROUTE", None, None
+        return "DATA_UNAVAILABLE", None, None
+    return "RATE_LIMITED", None, None
+
+
+def quote_any(input_mint, output_mint, raw_amount):
+    """If the normal route finds nothing, try again with any route, so that "no route" really
+    means the coin cannot be sold, not that our setting was too strict."""
+    status, out, impact = jupiter_quote(input_mint, output_mint, raw_amount, restrict=True)
+    if status != "NO_ROUTE":
+        return status, out, impact, ("restricted" if status == "OK" else None)
+    status, out, impact = jupiter_quote(input_mint, output_mint, raw_amount, restrict=False)
+    return status, out, impact, ("any" if status == "OK" else None)
+
+
+EXIT_FRACTIONS = [1.0, 0.5, 0.25, 0.1, 0.01]   # shares of the whale's holding to try, largest first
+EXIT_MAX_LOSS = 0.02                              # "within 2%": the usual depth yardstick
+
+
+RETAIL_USD = 100   # a typical small sale, in USD
+
+
+def whale_exit(mint, out_mint, tokens, dec, ref_price):
+    """Try the whole holding, then half, a quarter, ... and stop at the first size that loses at most 2%
+    against the $100 sale's price. Comparing with that price means a coin that is already off its peg
+    is not counted twice."""
+    res = {"status": None, "full_impact": None, "exit_fraction_2pct": None, "impact_at_fraction": None}
+    for frac in EXIT_FRACTIONS:
+        size = tokens * frac
+        status, out, _, _ = quote_any(mint, out_mint, int(size * 10 ** dec))
+        if status in ("RATE_LIMITED", "DATA_UNAVAILABLE"):
+            res["status"] = status
+            return res
+        if status == "NO_ROUTE":
+            continue                                  # too big to route: try a smaller share
+        impact = 1 - ((out / 1e6) / size) / ref_price
+        if frac == 1.0:
+            res["full_impact"] = impact
+        if impact <= EXIT_MAX_LOSS:
+            res.update(status="OK", exit_fraction_2pct=frac, impact_at_fraction=impact)
+            return res
+    res["status"] = "NO_FILL_2PCT"
+    return res
+
+
+def fetch_whale_quotes(coins, top_holders, supply, fetched_at=None):
+    """Run the retail test and the stress test for every coin (USDC itself is sold for USDT)."""
+    print("Step 6/6: retail and stress-test quotes (Jupiter) ...", flush=True)
+    if supply.empty:
+        print("  skipped: needs on-chain supply (decimals)", flush=True)
+        return pd.DataFrame()
+    decimals = dict(zip(supply["id"], supply["decimals"]))
+    rows = []
+    for _, c in coins.iterrows():
+        row = {"id": c["id"], "output_symbol": None,
+               "retail_tokens": None, "retail_usdc_out": None, "retail_status": None, "retail_route": None,
+               "ref_price": None,
+               "holder_address": None, "holder_tokens": None, "holder_value_usd": None, "holder_pct": None,
+               "full_impact": None, "exit_fraction_2pct": None, "impact_at_fraction": None, "status": None,
+               "fetched_at": fetched_at or NOW}
+        dec = decimals.get(c["id"])
+        price = c.get("price_usd")
+        out_mint, out_symbol = (USDT_MINT, "USDT") if c["mint"] == USDC_MINT else (USDC_MINT, "USDC")
+        row["output_symbol"] = out_symbol
+
+        # Retail test: $100 worth of the coin = 100 / price tokens
+        if dec is None or pd.isna(dec) or price is None or pd.isna(price) or price <= 0:
+            row["retail_status"] = "DATA_UNAVAILABLE"
+        else:
+            tokens = RETAIL_USD / float(price)
+            r_status, r_out, _, r_route = quote_any(c["mint"], out_mint, int(tokens * 10 ** int(dec)))
+            row["retail_tokens"] = tokens
+            row["retail_status"] = r_status
+            row["retail_route"] = r_route
+            if r_status == "OK":
+                row["retail_usdc_out"] = r_out / 1e6          # USDC and USDT have 6 decimals
+                row["ref_price"] = row["retail_usdc_out"] / tokens
+
+        # Stress test: drop labeled holders and programs, take the largest wallet left
+        h = top_holders[top_holders["id"] == c["id"]] if not top_holders.empty else top_holders
+        if h.empty:
+            row["status"] = "DATA_UNAVAILABLE"
+        else:
+            program = (h["program_controlled"] if "program_controlled" in h.columns
+                       else h["address"].map(is_program_controlled))
+            unknown = h[(h["label"].isna() | (h["label"].astype(str).str.strip() == ""))
+                        & (program.fillna(False) == False)]  # noqa: E712
+            if unknown.empty:
+                row["status"] = "NO_UNKNOWN_HOLDER"
+            elif row["retail_status"] == "NO_ROUTE":
+                row["status"] = "REF_NO_ROUTE"              # cannot even sell $100
+            elif row["retail_status"] != "OK":
+                row["status"] = row["retail_status"]         # no reference price
+            else:
+                big = unknown.sort_values("amount", ascending=False).iloc[0]
+                row.update(holder_address=big["address"], holder_tokens=big["amount"],
+                           holder_value_usd=big["value_usd"], holder_pct=big["pct"])
+                row.update(whale_exit(c["mint"], out_mint, float(big["amount"]), int(dec), row["ref_price"]))
+        rows.append(row)
+        frac = row["exit_fraction_2pct"]
+        print(f"  {c['id']}: retail {row['retail_status']}, whale {row['status']}"
+              + (f" ({frac:.0%} of the holding within 2%)" if frac else ""), flush=True)
+    return pd.DataFrame(rows)
+
+
+# ---------- Step 5: how much of the coin exists on Solana? ----------
+# Logic: Solana's own RPC reports each token's supply and decimals. Supply x price = value on Solana;
+# decimals are needed to turn "100 tokens" into the raw amount Jupiter expects.
 
 def fetch_solana_supply(coins):
-    print("Step 5/5: Solana on-chain supply ...", flush=True)
+    print("Step 5/6: Solana on-chain supply ...", flush=True)
     rows = []
     for _, c in coins.iterrows():
         body = {"jsonrpc": "2.0", "id": 1, "method": "getTokenSupply", "params": [c["mint"]]}
@@ -200,6 +510,7 @@ def fetch_solana_supply(coins):
             "id": c["id"],
             "mint": c["mint"],
             "supply": float(value["uiAmountString"]),
+            "decimals": int(value["decimals"]),
             "fetched_at": NOW,
         })
         time.sleep(PAUSE)
@@ -207,23 +518,26 @@ def fetch_solana_supply(coins):
 
 
 def save(con, name, df, mode):
-    """
-    Save a DataFrame to a DuckDB table.
-    mode = "append":      add rows; snapshot tables keep one batch per run (by fetched_at)
-    mode = "replace_ids": replace rows only for the coin ids in this run;
-                          coins fetched before but missing now keep their old rows
-    """
+    """Save one table. "append" adds this run as a new batch (history is kept, SQL reads the latest);
+    "replace_ids" overwrites only the coins fetched this run (used for price history)."""
     if df.empty:
         print(f"{name}: no rows this run, table left unchanged")
         return
     con.register("df_view", df)
-    # If the columns changed since the table was created (e.g. a new column), rebuild it
+    # If a new version of this script added a column, rebuild the table so the columns match
     tables = [r[0] for r in con.execute("show tables").fetchall()]
     if name in tables:
         old_cols = [r[0] for r in con.execute(f"describe {name}").fetchall()]
         if old_cols != list(df.columns):
             print(f"{name}: columns changed, rebuilding the table", flush=True)
             con.execute(f"drop table {name}")
+        else:
+            # A column that was always empty got the type NULL; give it its real type once values arrive
+            new_types = {r[0]: r[1] for r in con.execute("describe df_view").fetchall()}
+            for col, typ, *_ in con.execute(f"describe {name}").fetchall():
+                if typ.strip('"') == "NULL" and new_types[col].strip('"') != "NULL":
+                    print(f"{name}.{col}: setting type to {new_types[col]}", flush=True)
+                    con.execute(f"alter table {name} alter column {col} type {new_types[col]}")
     con.execute(f"create table if not exists {name} as select * from df_view where false")
     if mode == "replace_ids":
         con.execute(f"delete from {name} where id in (select distinct id from df_view)")
@@ -233,6 +547,7 @@ def save(con, name, df, mode):
 
 
 def main():
+    # Run the steps in order. Step 6 runs last because it needs the holders (step 4) and decimals (step 5).
     print("Starting. Key loaded:", bool(CG_KEY), "| plan:", CG_PLAN, flush=True)
     if not CG_KEY:
         raise SystemExit("COINGECKO_API_KEY is missing. Put it in the .env file.")
@@ -245,9 +560,19 @@ def main():
     con = duckdb.connect(DB_PATH)
     save(con, "stablecoins", coins, mode="append")
     save(con, "price_history", fetch_price_history(coins), mode="replace_ids")
+    fx = fetch_fx_rates()
+    if not fx.empty:
+        con.register("fx_view", fx)
+        con.execute("create or replace table fx_rates as select * from fx_view")
+        con.unregister("fx_view")
+        print(f"fx_rates: {len(fx)} rows")
     save(con, "solana_pools", fetch_pools(coins), mode="append")
     save(con, "holders", fetch_holders(coins), mode="append")
-    save(con, "solana_supply", fetch_solana_supply(coins), mode="append")
+    top_holders = fetch_top_holders(coins)
+    save(con, "top_holders", top_holders, mode="append")
+    supply = fetch_solana_supply(coins)
+    save(con, "solana_supply", supply, mode="append")
+    save(con, "whale_quotes", fetch_whale_quotes(coins, top_holders, supply), mode="append")
     meta = pd.DataFrame([{"fetched_at": NOW, "n_stablecoins_all": N_ALL_STABLECOINS,
                           "n_on_solana": len(coins)}])
     save(con, "meta", meta, mode="append")
@@ -258,11 +583,23 @@ def main():
 if __name__ == "__main__":
     main()
 
-# Tables in stablecoins.duckdb  (snapshot tables keep one batch per run, by fetched_at)
+# Tables in stablecoins.duckdb  ("snapshot" = one batch per run, told apart by fetched_at)
 # stablecoins(id, symbol, name, mint, market_cap_usd, price_usd, fetched_at)  snapshot
 # price_history(id, date, price_usd, volume_usd)  daily, last 365 days; rows replaced per coin id each run
-# solana_pools(id, pool_address, pool_name, dex, reserve_usd, volume_24h_usd, fetched_at)  snapshot
+# solana_pools(id, pool_address, pool_name, dex, reserve_usd, base_token_liquidity_usd,
+#              quote_token_liquidity_usd, other_side_usd, volume_24h_usd, fetched_at)  snapshot
+#   other_side_usd = USD value of the other token in the pool = what you can sell into
 # holders(id, holder_count, top10_pct, fetched_at)                            snapshot
-# solana_supply(id, mint, supply, fetched_at)                                 snapshot
+# solana_supply(id, mint, supply, decimals, fetched_at)                                 snapshot
+# top_holders(id, rank, address, label, program_controlled, amount, pct, value_usd, fetched_at)
+#   snapshot, top 40 per coin; program_controlled = address is a PDA (pool, vault, ...), from pure math
+# whale_quotes(id, output_symbol, retail_tokens, retail_usdc_out, retail_status, retail_route, ref_price,
+#              holder_address, holder_tokens, holder_value_usd, holder_pct, full_impact,
+#              exit_fraction_2pct, impact_at_fraction, status, fetched_at)   snapshot
+#   retail = selling about $100 of the coin; ref_price = USDC per token from that sale
+#   retail_route = restricted (major tokens only) | any (needed any intermediate token)
+#   exit_fraction_2pct: largest of 100%/50%/25%/10%/1% of the holding sellable within 2% of ref_price
+#   retail_status: OK | NO_ROUTE | RATE_LIMITED | DATA_UNAVAILABLE
+#   status (whale): OK | NO_FILL_2PCT | REF_NO_ROUTE | NO_UNKNOWN_HOLDER | RATE_LIMITED | DATA_UNAVAILABLE
+# fx_rates(currency, date, usd_per_unit)    daily, last 365 days, replaced each run
 # meta(fetched_at, n_stablecoins_all, n_on_solana)                             one row per run
-# Note: the stablecoins category includes non-USD coins (e.g. EUR). Filter them in SQL.

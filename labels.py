@@ -1,11 +1,15 @@
 """
-Pull CoinGecko's official categories for every coin in stablecoins.duckdb,
-and build a review sheet so each coin can be checked against the official labels.
+Build review.csv: CoinGecko's official labels for every coin, ready for a manual check.
 
-Run:    python labels.py   (after fetch.py)
-Output: table coin_categories in stablecoins.duckdb
-        review.csv  (one row per coin, open it in PyCharm or Excel)
+Logic: CoinGecko's categories say which currency a coin is pegged to ("EUR Stablecoin") and its type
+("Yield-Bearing Stablecoin"), but not for every coin, and not always correctly. This script collects the
+official labels and flags the coins that need a human decision (no label, two labels, a "USD" coin whose
+price is far from $1). The decisions go into the your_decision column of review.csv.
+
+Run:    python labels.py   (after fetch.py; writes review_new.csv if review.csv already exists)
+Output: table coin_categories in stablecoins.duckdb, and review.csv
 """
+import os
 import re
 
 import duckdb
@@ -96,7 +100,9 @@ def main():
     print(f"coin_categories: {len(cats)} rows", flush=True)
 
     review = build_review(coins, cats)
-    review.to_csv("review.csv", index=False, encoding="utf-8-sig")
+    # Never overwrite the manual review: write a new file if review.csv already exists
+    out = "review_new.csv" if os.path.exists("review.csv") else "review.csv"
+    review.to_csv(out, index=False, encoding="utf-8-sig")
 
     # Coverage: how many of our coins CoinGecko's categories actually describe
     n = len(review)
@@ -105,7 +111,7 @@ def main():
     print(f"Coverage: {any_cat}/{n} coins in at least one stablecoin category, "
           f"{has_currency}/{n} with a currency label, {n - any_cat}/{n} with none")
     print(review["flag"].value_counts().to_string())
-    print("Saved review.csv")
+    print(f"Saved {out}")
 
 
 if __name__ == "__main__":

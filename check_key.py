@@ -22,4 +22,7 @@ tests = [
 ]
 for name, url, header in tests:
     r = requests.get(url, headers={header: key.strip()}, timeout=30)
-    print(f"{name}: status {r.status_code}  {r.text[:120]}")
+    print(f"{name} header: status {r.status_code}  {r.text[:120]}")
+    # Same test with the key in the URL instead of a header
+    r = requests.get(url, params={header.replace("-", "_"): key.strip()}, timeout=30)
+    print(f"{name} query : status {r.status_code}  {r.text[:120]}")

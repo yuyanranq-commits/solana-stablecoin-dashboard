@@ -2,5 +2,5 @@ duckdb
 pandas
 requests
 python-dotenv
-streamlit
+streamlit>=1.60
 plotly

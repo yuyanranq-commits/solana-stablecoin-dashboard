@@ -1,11 +1,11 @@
 """
-Copy every table in stablecoins.duckdb to snapshot/<table>.parquet.
+Copy the data tables from stablecoins.duckdb to snapshot/<table>.parquet (step 2 of the pipeline).
 
-The app reads the snapshot, so judges can open the dashboard without an API key.
-The tables keep the same names and columns, so the SQL in sql/ runs the same way
-in Jupyter (on stablecoins.duckdb) and in the app (on the snapshot).
+Logic: the website runs on Streamlit's server and cannot see the database on my computer, so the tables
+are exported as parquet files and stored in the repository. The app reads them, so anyone can open the
+dashboard without an API key, and the SQL in sql/ runs the same way on the database and on the snapshot.
 
-Run:  python export.py   (after fetch.py and labels.py)
+Run:  python export.py   (after fetch.py)
 """
 import os
 
