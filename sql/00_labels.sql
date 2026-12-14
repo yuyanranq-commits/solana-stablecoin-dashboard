@@ -1,6 +1,7 @@
 -- Step 0. How should each coin be checked?
 -- Logic:
---   1. Start from every Solana stablecoin CoinGecko lists, so no coin can silently disappear.
+--   1. Start from every Solana stablecoin in CoinGecko's latest list, so no listed coin can silently
+--      disappear, and every coin is checked with data from the same run.
 --   2. Match it to review.csv (CoinGecko's official labels plus my manual review).
 --   3. A manual decision wins. Otherwise the official currency label decides: USD -> usd,
 --      USD + yield-bearing -> yield, anything else -> non_usd.
@@ -10,7 +11,7 @@ with r as (
   select * from read_csv_auto('review.csv', all_varchar = true)
 ),
 s as (
-  select id, arg_max(symbol, fetched_at) as symbol from stablecoins group by id
+  select id, symbol from stablecoins where fetched_at = (select max(fetched_at) from stablecoins)
 ),
 t as (
   select s.id,

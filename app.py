@@ -32,11 +32,13 @@ OFFPEG_BAND = 0.005                          # a day is off target if the price 
 TREASURY_HINT = 30                           # largest unidentified holder above this % of supply may be the issuer
 RETAIL_MIN_OUT = 98                          # selling $100 through Jupiter must return at least $98
                                              # (the same 2% yardstick), otherwise liquidity fails
+MIN_DAYS = 30                                # fewer days of price history than this: too new to judge
 MIN_MEDIAN_VOLUME = 100_000                  # 90-day median daily volume (USD) needed to grade the peg
                                              # (same level as S&P Digital Assets Indices' liquidity screen)
 
 # Status colors (each grade is also shown as a word, never by color alone)
 GRADE_STYLE = {"Pass": "#0aac23", "Watch": "#fbb315", "Fail": "#dc3c3d", "Thin trading": "#9c9c9c",
+               "Too new": "#9c9c9c",
                "No data": "#9c9c9c"}
 SERIES_LONG_TAIL = "#257de0"
 SERIES_REFERENCE = "#f47230"
@@ -124,6 +126,8 @@ def add_grades(h):
     if "median_volume_90d" in h.columns:  # almost nobody trades it: the price is stale, so do not grade it
         thin = h["median_volume_90d"].isna() | (h["median_volume_90d"] < MIN_MEDIAN_VOLUME)
         h.loc[thin, "peg_grade"] = "Thin trading"
+    if "days" in h.columns:  # a few days of prices say nothing about a whole year
+        h.loc[h["days"].fillna(0) < MIN_DAYS, "peg_grade"] = "Too new"
     liq_col = "exit_liquidity_usd" if "exit_liquidity_usd" in h.columns else "pool_depth_usd"
     h["liquidity_grade"] = h[liq_col].apply(
         lambda v: grade(v, DEPTH_PASS, DEPTH_FAIL, higher_is_better=True))
@@ -226,7 +230,8 @@ st.markdown(
     f"currency). Yield-bearing coins should only go up, so for them it counts days more than {OFFPEG_BAND:.1%} "
     f"below their own previous high. If the 90-day median daily trading volume is under "
     f"{money(MIN_MEDIAN_VOLUME)} (the liquidity screen S&P uses for its digital asset indices), the price "
-    f"is too thin to trust, so the coin is marked **Thin trading** instead of graded. Price and volume cover "
+    f"is too thin to trust, so the coin is marked **Thin trading** instead of graded. A coin with less than {MIN_DAYS} days of price "
+    f"history is marked **Too new**. Price and volume cover "
     f"all markets and chains, so Thin trading means the coin barely trades anywhere, not just on Solana.\n"
     f"- **Liquidity on Solana**: could you actually sell it on Solana? A pool holds two coins, and when you sell you can "
     f"only take the other one, so we count only the other side of each pool (exit liquidity). Pass at "
@@ -313,13 +318,15 @@ if health is not None:
     st.markdown(f"Showing **{view}** ({len(health_view)} coins). "
                 "Change this with the filter above the health table; choose **All** to see every coin.")
     PEG_ROWS = ["Pass", "Watch", "Fail", "Thin trading"]
+    if (health_view["peg_grade"] == "Too new").any():
+        PEG_ROWS.append("Too new")
     if (health_view["peg_grade"] == "No data").any():  # missing price data: only shown when it occurs
         PEG_ROWS.append("No data")
     LIQ_COLS = ["Pass", "Watch", "Fail"]
     TINT = {"good": "#b9e4b4", "watch": "#f8d88f", "bad": "#f4b6b6", "none": "#dcdad5"}
 
     def tint(peg, liq):
-        if peg in ("Thin trading", "No data"):
+        if peg in ("Thin trading", "Too new", "No data"):
             return TINT["none"]
         if "Fail" in (peg, liq):
             return TINT["bad"]
@@ -390,7 +397,8 @@ if health is not None and "exit_status" in health.columns:
     )
     hv = health_view.copy()
     hv["level"] = hv.apply(exit_level, axis=1)
-    pts = hv[hv["level"].notna() & (hv["largest_unknown_usd"] > 0)].copy()
+    # Coins marked Too new are left out: a few days of data often come with placeholder supply values
+    pts = hv[hv["level"].notna() & (hv["largest_unknown_usd"] > 0) & (hv["peg_grade"] != "Too new")].copy()
     if not pts.empty:
         # Name every coin in the low rows (the ones that cannot get out); in the high rows only the 3 largest.
         # Labels alternate above/below along each row so neighbours do not overlap. Hover shows every coin.
@@ -523,7 +531,8 @@ st.caption(
     "liquidity and holders are the latest snapshot. Coins that already died are not in CoinGecko's list, "
     "so results describe today's coins only. Holder labels are CoinGecko beta data and were not verified one by "
     "one; program-controlled addresses are not the same as verified pools or treasuries, and address "
-    "classification may contain errors; an unidentified holder is not assumed to be malicious; too little trading is shown as Thin trading and missing data as No data, neither as Fail. "
+    "classification may contain errors; an unidentified holder is not assumed to be malicious; too little trading is shown as Thin trading, under 30 days of history as Too new, and missing data as "
+    "No data, none of them as Fail. "
     "This check does not cover reserves, redemption or contract permissions, so it cannot say that any coin is "
     "safe. Exit figures are Jupiter quotes (estimates), not executed trades. Price history is CoinGecko's "
     "price across all markets; pools, holders and quotes are Solana only. " + CG_CREDIT

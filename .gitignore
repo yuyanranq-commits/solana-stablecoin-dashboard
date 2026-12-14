@@ -9,3 +9,6 @@
 __pycache__/
 .ipynb_checkpoints/
 .venv/
+
+# Scratch notebook (kept locally, not part of the app)
+notebook.ipynb
