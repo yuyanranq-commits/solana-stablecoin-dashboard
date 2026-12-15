@@ -16,7 +16,7 @@ Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO tre
 
 ## What it found (2026-12-14 snapshot)
 
-- Only **8 of 62** long-tail stablecoins on Solana pass both checks.
+- Only **7 of 62** long-tail stablecoins on Solana pass both checks (8 before pools against worthless tokens were excluded; see Method, step 3).
 - **USDP** stayed close to $1 all year, but on Solana the side you can sell into holds only **$917**; a **$100** sale returned **$54** on 12-13 and found no route on 12-14.
 - **USAD**'s pools look like **$1.05M**, but the side you can sell into holds **$28**.
 - **EURCV** trades about **$28M a day** across all markets, yet has **no Solana pool**.
@@ -55,7 +55,7 @@ Streamlit app
 
 1. **Which coins.** Every coin in CoinGecko's stablecoin category that lists a Solana address. No market-cap cut-off, so coins that already lost their peg stay in (no survivorship bias). Each coin's treatment (USD, other currency, yield-bearing, or left out with a reason) comes from CoinGecko's official categories plus a manual review in `review.csv`. A newly listed coin that has not been reviewed is shown as "not reviewed yet", never dropped silently.
 2. **Price check** (`sql/01_peg.sql`, `sql/05_drawdown.sql`). Share of days in the last year more than 0.5% away from the target. The target is $1 for USD coins and that day's exchange rate for other currencies; yield-bearing coins are compared with their own previous high, since they are meant to rise.
-3. **Liquidity on Solana** (`sql/03_liquidity.sql`). A pool holds two coins, and a seller can only take the other one, so only the other side of each pool counts (exit liquidity). Exit liquidity is the size of what is there to sell into, not an amount you are guaranteed to receive at today's price; for a size-specific check, Jupiter is asked what a real $100 sale returns.
+3. **Liquidity on Solana** (`sql/03_liquidity.sql`). A pool holds two coins, and a seller can only take the other one, so only the other side of each pool counts (exit liquidity). And only when that other side is USDC, USDT or SOL: some pools pair a coin with a worthless token that CoinGecko values at millions of dollars (USDS / #BTB showed $30.7M on that side while trading $0 a day), and nobody can cash that out. Exit liquidity is the size of what is there to sell into, not an amount you are guaranteed to receive at today's price; for a size-specific check, Jupiter is asked what a real $100 sale returns.
 4. **Who holds it** (`sql/04_whales.sql`). CoinGecko's top 40 holders are split into labeled holders, program-controlled addresses (program-derived addresses, PDAs, which lie off the ed25519 curve: no private key exists for them, so only a program can move their tokens; this is a heuristic on the address itself, and which program it is, a pool or a vault, is not verified) and unidentified wallets. The largest unidentified wallet gets a stress test: how much of it Jupiter could sell within 2%. It tests a hypothetical sale and does not predict that anyone will sell; it is shown, not graded (see Limitations).
 5. **One row per coin** (`sql/06_health.sql`), then `app.py` assigns the grades.
 
@@ -138,4 +138,5 @@ python -m streamlit run app.py
 - **Exit liquidity ignores slippage inside a pool.** The other side of a pool is an upper bound; the $100 quote and the stress test add real prices.
 - **Holder labels are CoinGecko beta data.** A program-controlled address is a pool, vault or escrow by its address type, not verified which. An unidentified holder is not assumed to be malicious; for large coins it is often the issuer or a custodian, which is why the stress test is not graded.
 - **Price and volume cover all markets**, not only Solana.
-- **Data gaps.** CoinGecko occasionally returns no pools for a coin in one run; that coin then shows no exit liquidity until the next run.
+- **Data gaps.** If a coin's pool data fails to load in a run, its liquidity shows as No data (not Fail) until the next run. CoinGecko returns at most 20 pools per coin, so exit liquidity can be understated for the largest coins.
+- **Trusted tokens only.** Exit liquidity counts only USDC, USDT and SOL on the other side; pools against other stablecoins are left out, which can understate liquidity for coins that trade mainly against each other.

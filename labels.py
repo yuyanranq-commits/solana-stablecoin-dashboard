@@ -67,6 +67,7 @@ def build_review(coins, cats):
             flag = "ok"
 
         rows.append({
+            "id": c["id"],  # sql/00_labels.sql matches on this: symbols are not unique
             "symbol": c["symbol"],
             "price_usd": price,
             "official_currency": ", ".join(currencies),

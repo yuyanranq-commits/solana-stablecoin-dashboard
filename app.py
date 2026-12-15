@@ -279,7 +279,9 @@ def holder_result(r):
 
 
 def liquidity_reason(r):
-    if not r.get("pool_count"):
+    if pd.isna(r.get("exit_liquidity_usd")):
+        text = "Its Solana pool data did not load in this run, so exit liquidity is unknown."
+    elif not r.get("pool_count"):
         text = "It has no Solana DEX pool at all."
     else:
         text = f"{money(r['exit_liquidity_usd'])} on the side of its Solana pools that you can sell into."
@@ -571,7 +573,7 @@ def verdict(r):
         return "Off target"
     if r["liquidity_grade"] == "Fail":
         return "Holds $1, hard to sell"
-    return "Worth a closer look"
+    return "Worth a closer look"  # includes liquidity "No data": not failed, but needs another look
 
 
 if health is not None:
@@ -616,10 +618,12 @@ if health is not None:
         if (health_view["peg_grade"] == "No data").any():  # missing price data: only shown when it occurs
             PEG_ROWS.append("No data")
         LIQ_COLS = ["Pass", "Watch", "Fail"]
+        if (health_view["liquidity_grade"] == "No data").any():  # pool data failed to load: only shown when it occurs
+            LIQ_COLS.append("No data")
         TINT = {"good": "#b9e4b4", "watch": "#f8d88f", "bad": "#f4b6b6", "none": "#dcdad5"}
 
         def tint(peg, liq):
-            if peg in ("Thin trading", "Too new", "No data"):
+            if peg in ("Thin trading", "Too new", "No data") or liq == "No data":
                 return TINT["none"]
             if "Fail" in (peg, liq):
                 return TINT["bad"]

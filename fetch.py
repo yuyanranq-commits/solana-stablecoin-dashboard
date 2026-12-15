@@ -245,8 +245,12 @@ def pool_composition(addresses):
 
 
 def fetch_pools(coins):
+    """Returns (pools, pool_status). pool_status says, per coin, whether the pool data is complete:
+    ok (pools found), no_pools (CoinGecko answered: there are none), failed (a request failed, so the
+    numbers are unknown). A failed fetch must not look like "no pools", or the coin would wrongly Fail."""
     print("Step 3/6: Solana DEX pools ...", flush=True)
     rows = []
+    status = {}
     for _, c in coins.iterrows():
         try:
             data = cg(f"/onchain/networks/solana/tokens/{c['mint']}/pools")
@@ -257,7 +261,9 @@ def fetch_pools(coins):
                     print("  no pools returned:", c["id"], flush=True)
         except requests.RequestException as e:
             print("  pools failed:", c["id"], e)
+            status[c["id"]] = "failed"
             continue
+        status[c["id"]] = "ok" if data.get("data") else "no_pools"
         our_token = f"solana_{c['mint']}"
         for p in data.get("data", []):
             a = p.get("attributes", {})
@@ -274,20 +280,26 @@ def fetch_pools(coins):
                 "_our_token": our_token,
             })
 
-    # Now fill in each pool's two sides and keep the side that is not our coin
+    # Now fill in each pool's two sides and keep the side that is not our coin.
+    # Also keep WHICH token is on the other side (its mint address): a pool against a worthless token
+    # can show millions of dollars on that side, so SQL counts only trusted tokens (sql/03).
     addresses = sorted({r["pool_address"] for r in rows if r["pool_address"]})
     comp = pool_composition(addresses)
     found = 0
     for r in rows:
+        in_comp = r["pool_address"] in comp
         base_usd, quote_usd = comp.get(r["pool_address"], (None, None))
         if r["_base_id"] == r["_our_token"]:
-            other_side = quote_usd
+            other_side, other_id = quote_usd, r["_quote_id"]
         elif r["_quote_id"] == r["_our_token"]:
-            other_side = base_usd
+            other_side, other_id = base_usd, r["_base_id"]
         else:
-            other_side = None
+            other_side, other_id = None, None
         found += other_side is not None
-        r.update({"base_token_liquidity_usd": base_usd,
+        if not in_comp:  # the two sides of this pool are unknown, so the coin's total is incomplete
+            status[r["id"]] = "failed"
+        r.update({"other_mint": other_id.removeprefix("solana_") if other_id else None,
+                  "base_token_liquidity_usd": base_usd,
                   "quote_token_liquidity_usd": quote_usd,
                   "other_side_usd": other_side,
                   "fetched_at": NOW})
@@ -296,9 +308,11 @@ def fetch_pools(coins):
     print(f"  {len(rows)} pools; other side known for {found}", flush=True)
     if rows and found == 0:  # a data problem we want to notice right away
         print("  WARNING: no pool composition returned - exit liquidity will be empty", flush=True)
-    cols = ["id", "pool_address", "pool_name", "dex", "reserve_usd", "base_token_liquidity_usd",
+    cols = ["id", "pool_address", "pool_name", "dex", "other_mint", "reserve_usd", "base_token_liquidity_usd",
             "quote_token_liquidity_usd", "other_side_usd", "volume_24h_usd", "fetched_at"]
-    return pd.DataFrame(rows, columns=cols)
+    pool_status = pd.DataFrame([{"id": k, "status": v, "fetched_at": NOW} for k, v in status.items()],
+                               columns=["id", "status", "fetched_at"])
+    return pd.DataFrame(rows, columns=cols), pool_status
 
 
 # ---------- Step 4: who holds the coin? ----------
@@ -566,7 +580,9 @@ def main():
         con.execute("create or replace table fx_rates as select * from fx_view")
         con.unregister("fx_view")
         print(f"fx_rates: {len(fx)} rows")
-    save(con, "solana_pools", fetch_pools(coins), mode="append")
+    pools, pool_status = fetch_pools(coins)
+    save(con, "solana_pools", pools, mode="append")
+    save(con, "pool_status", pool_status, mode="append")
     save(con, "holders", fetch_holders(coins), mode="append")
     top_holders = fetch_top_holders(coins)
     save(con, "top_holders", top_holders, mode="append")
@@ -586,9 +602,11 @@ if __name__ == "__main__":
 # Tables in stablecoins.duckdb  ("snapshot" = one batch per run, told apart by fetched_at)
 # stablecoins(id, symbol, name, mint, market_cap_usd, price_usd, fetched_at)  snapshot
 # price_history(id, date, price_usd, volume_usd)  daily, last 365 days; rows replaced per coin id each run
-# solana_pools(id, pool_address, pool_name, dex, reserve_usd, base_token_liquidity_usd,
+# solana_pools(id, pool_address, pool_name, dex, other_mint, reserve_usd, base_token_liquidity_usd,
 #              quote_token_liquidity_usd, other_side_usd, volume_24h_usd, fetched_at)  snapshot
 #   other_side_usd = USD value of the other token in the pool = what you can sell into
+#   other_mint = which token that is (sql/03 counts only USDC, USDT and SOL)
+# pool_status(id, status, fetched_at)   snapshot; status: ok | no_pools | failed (pool data incomplete)
 # holders(id, holder_count, top10_pct, fetched_at)                            snapshot
 # solana_supply(id, mint, supply, decimals, fetched_at)                                 snapshot
 # top_holders(id, rank, address, label, program_controlled, amount, pct, value_usd, fetched_at)
