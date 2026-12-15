@@ -401,9 +401,12 @@ def key_findings(h):
         big["ratio"] = big["exit_liquidity_usd"] / big["pool_depth_usd"]
         b = big.sort_values("ratio").iloc[0]
         share = lt["exit_liquidity_usd"].sum() / lt["pool_depth_usd"].sum() if lt["pool_depth_usd"].sum() else 0
+        # pool_depth_usd counts every pool (both sides, any token); exit_liquidity_usd counts only the
+        # USDC / USDT / SOL side (sql/03). So the share below shrinks for two reasons: half of each pool is the
+        # coin itself, and some pools are against tokens nobody can cash out.
         out.append(f"**Pool size overstates liquidity.** {b['symbol']}'s pools look like {money(b['pool_depth_usd'])}, "
                    f"but the side you can sell into holds {money(b['exit_liquidity_usd'])}. Across all long-tail "
-                   f"coins, only about {share:.0%} of pool value is on the side you can sell into.")
+                   f"coins, only about {share:.0%} of pool value is USDC, USDT or SOL that a seller could take out.")
     thin = int((lt["peg_grade"] == "Thin trading").sum())
     out.append(f"**{thin} of the {n} barely trade**: under {money(MIN_MEDIAN_VOLUME)} a day across all markets, "
                "too little to trust their price.")
@@ -482,7 +485,8 @@ with st.expander("How the grades work"):
     f"history is marked **Too new**. Price and volume cover "
     f"all markets and chains, so Thin trading means the coin barely trades anywhere, not just on Solana.\n"
     f"- **Liquidity on Solana**: could you actually sell it on Solana? A pool holds two coins, and when you sell you can "
-    f"only take the other one, so we count only the other side of each pool (exit liquidity). Pass at "
+    f"only take the other one, so we count only the other side of each pool (exit liquidity), and only when it is "
+    f"USDC, USDT or SOL: pools against worthless tokens can look like millions of dollars but cannot be cashed out. Pass at "
     f"{money(DEPTH_PASS)} or more, Fail under {money(DEPTH_FAIL)}. It also fails if selling $100 through "
     f"Jupiter returns less than ${RETAIL_MIN_OUT}, or Jupiter finds no route at all; a Pass needs both. Exit liquidity is what is there "
     f"to sell into, not an amount you are guaranteed to receive; the $100 quote is the real-trade check. A Fail is about the "

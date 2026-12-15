@@ -244,28 +244,57 @@ def pool_composition(addresses):
     return out
 
 
+POOLS_PER_PAGE = 20   # CoinGecko returns at most 20 pools per page
+MAX_POOL_PAGES = 5    # up to 100 pools per coin. Pools are sorted by volume AND liquidity, so look-alike
+                      # pools that report huge liquidity come first and can push real pools off page 1.
+
+
+def token_pools(mint):
+    """All pools of one token, page by page. Returns (pools, status):
+    status ok | no_pools | partial (a later page failed: some pools are missing, so exit liquidity is
+    understated, which can only make the grade stricter). Raises if the first page fails."""
+    pools, seen = [], set()
+    for page in range(1, MAX_POOL_PAGES + 1):
+        try:
+            data = cg(f"/onchain/networks/solana/tokens/{mint}/pools", page=page)
+            if page == 1 and not data.get("data"):  # an empty answer is sometimes temporary, so ask once more
+                time.sleep(2)
+                data = cg(f"/onchain/networks/solana/tokens/{mint}/pools", page=page)
+        except requests.RequestException:
+            if page == 1:
+                raise
+            return pools, "partial"
+        batch = [p for p in data.get("data", [])
+                 if p.get("attributes", {}).get("address") not in seen]
+        seen.update(p.get("attributes", {}).get("address") for p in batch)
+        pools += batch
+        # Stop at a short page, or if a page brought nothing new (then the API ignored the page number)
+        if len(data.get("data", [])) < POOLS_PER_PAGE or not batch:
+            break
+    return pools, ("ok" if pools else "no_pools")
+
+
 def fetch_pools(coins):
     """Returns (pools, pool_status). pool_status says, per coin, whether the pool data is complete:
-    ok (pools found), no_pools (CoinGecko answered: there are none), failed (a request failed, so the
-    numbers are unknown). A failed fetch must not look like "no pools", or the coin would wrongly Fail."""
+    ok (pools found), no_pools (CoinGecko answered: there are none), partial (some pages missing),
+    failed (a request failed, so the numbers are unknown). A failed fetch must not look like
+    "no pools", or the coin would wrongly Fail."""
     print("Step 3/6: Solana DEX pools ...", flush=True)
     rows = []
     status = {}
     for _, c in coins.iterrows():
         try:
-            data = cg(f"/onchain/networks/solana/tokens/{c['mint']}/pools")
-            if not data.get("data"):  # an empty answer is sometimes temporary, so ask once more
-                time.sleep(2)
-                data = cg(f"/onchain/networks/solana/tokens/{c['mint']}/pools")
-                if not data.get("data"):
-                    print("  no pools returned:", c["id"], flush=True)
+            pools, status[c["id"]] = token_pools(c["mint"])
         except requests.RequestException as e:
             print("  pools failed:", c["id"], e)
             status[c["id"]] = "failed"
             continue
-        status[c["id"]] = "ok" if data.get("data") else "no_pools"
+        if not pools:
+            print("  no pools returned:", c["id"], flush=True)
+        elif len(pools) >= POOLS_PER_PAGE * MAX_POOL_PAGES:
+            print(f"  {c['id']}: {len(pools)} pools, the page limit was reached", flush=True)
         our_token = f"solana_{c['mint']}"
-        for p in data.get("data", []):
+        for p in pools:
             a = p.get("attributes", {})
             rel = p.get("relationships", {})
             rows.append({
@@ -606,7 +635,8 @@ if __name__ == "__main__":
 #              quote_token_liquidity_usd, other_side_usd, volume_24h_usd, fetched_at)  snapshot
 #   other_side_usd = USD value of the other token in the pool = what you can sell into
 #   other_mint = which token that is (sql/03 counts only USDC, USDT and SOL)
-# pool_status(id, status, fetched_at)   snapshot; status: ok | no_pools | failed (pool data incomplete)
+# pool_status(id, status, fetched_at)   snapshot; status: ok | no_pools | partial (a later page of pools failed)
+#                                        | failed (first page or pool composition failed: liquidity unknown)
 # holders(id, holder_count, top10_pct, fetched_at)                            snapshot
 # solana_supply(id, mint, supply, decimals, fetched_at)                                 snapshot
 # top_holders(id, rank, address, label, program_controlled, amount, pct, value_usd, fetched_at)

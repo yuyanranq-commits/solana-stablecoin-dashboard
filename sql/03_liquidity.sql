@@ -8,7 +8,8 @@
 --      nobody pays; such pools usually trade $0 a day), and you cannot cash that out.
 --   5. Keep coins with no pools at all, with zeros, because "no pool" is itself the answer.
 --      But if the pool data failed to load in this run, exit liquidity is unknown (null -> "No data"),
---      not zero, so a fetch error never turns into a Fail.
+--      not zero, so a fetch error never turns into a Fail. ('partial' = a later page of pools failed: the
+--      total is a little low, which can only make the grade stricter, so it is still used.)
 -- Output: one row per graded coin: id, pool_count, pool_depth_usd, top_pool_usd, top_pool_share,
 --         exit_liquidity_usd
 with trusted(mint) as (
