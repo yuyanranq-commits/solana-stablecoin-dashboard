@@ -210,8 +210,9 @@ def badge(g):
 
 def price_reason(r):
     if r["peg_grade"] == "Thin trading":
-        return (f"Only {money(r['median_volume_90d'])} traded per day (90-day median, all markets), too little "
-                "to trust its price.")
+        return (f"Only {money(r['median_volume_90d'])} traded per day (90-day median) across every chain and "
+                "exchange CoinGecko tracks, not just Solana. With so little trading, its price can be days old, "
+                "so it is not graded.")
     if r["peg_grade"] == "Too new":
         return f"Only {r['days']:.0f} days of price history, too few to judge."
     if pd.isna(r.get("offpeg_rate")):
@@ -236,7 +237,12 @@ def holder_result(r):
                 "Every big holder among the top 40 is a known name or a pool, so there is no unknown wallet to test.")
     who = f"The biggest unknown holder has {pct:.1f}% of the Solana supply" + (f" ({money(usd)})" if pd.notna(usd) else "")
     if status == "REF_NO_ROUTE":
-        return ("Not testable", "gray", who + ". Jupiter found no way to sell even $100, so it could not be tested.")
+        text = (who + ". Jupiter found no way to sell even $100, so it could not be tested. This is not a sign "
+                "of safety: there is no Solana market to test against.")
+        if pct > SINGLE_WALLET:
+            text += (" One wallet holding almost all the supply is often the issuer's unissued stock, so very little "
+                     "is actually in circulation.")
+        return ("Not testable", "gray", text)
     if r.get("peg_grade") == "Too new" or pd.isna(usd):  # dollar values of brand-new coins are unreliable
         return ("Not testable", "gray", f"The biggest unknown holder has {pct:.1f}% of the Solana supply. "
                                         "There is too little data to test it.")
