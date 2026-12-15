@@ -162,7 +162,8 @@ con = base_con.cursor()  # one cursor per page run; the cached connection is sha
 st.title("Solana Long-Tail Stablecoin Health Check")
 st.markdown(
     "**Before you hold or accept a Solana stablecoin other than USDC or USDT, check two things:** "
-    "does it hold its peg, and can you sell it on Solana? The table also shows who holds it."
+    "does it hold its peg, and can you sell it on Solana? Pick a coin below for a quick answer, "
+    "or scroll down for every coin side by side."
 )
 
 if not glob.glob(os.path.join(SNAPSHOT_DIR, "*.parquet")):
@@ -188,14 +189,131 @@ if errors:
         for view, msg in errors.items():
             st.write(f"`{view}`: {msg}")
 
+health = None
+if ready("labels", "peg", "liquidity", "health"):
+    health = add_grades(df(con, "select * from health"))
+
+# ---------- Check a coin: the question a holder actually asks ----------
+# Logic: one coin in, a short plain-English answer out. Same grades as the table below, with the reason
+# behind each one, so a user does not have to read the whole page to answer "what about my coin?".
+GRADE_COLOR = {"Pass": "green", "Watch": "orange", "Fail": "red"}
+
+
+def badge(g):
+    return f":{GRADE_COLOR.get(g, 'gray')}[**{g}**]"
+
+
+def price_reason(r):
+    if r["peg_grade"] == "Thin trading":
+        return (f"Only {money(r['median_volume_90d'])} traded per day (90-day median, all markets), too little "
+                "to trust its price.")
+    if r["peg_grade"] == "Too new":
+        return f"Only {r['days']:.0f} days of price history, too few to judge."
+    if pd.isna(r.get("offpeg_rate")):
+        return "No price history in this snapshot."
+    if r["check_type"] == "drawdown":
+        target = "below its own previous high (it is a yield-bearing coin, so it should only go up)"
+    elif r["currency"] == "USD":
+        target = "away from $1"
+    else:
+        target = f"away from that day's {r['currency']} exchange rate"
+    if r["offpeg_rate"] == 0:
+        return f"Never more than {OFFPEG_BAND:.1%} {target} in the last {r['days']:.0f} days."
+    return f"More than {OFFPEG_BAND:.1%} {target} on {r['offpeg_rate']:.1%} of the last {r['days']:.0f} days."
+
+
+def liquidity_reason(r):
+    text = f"{money(r['exit_liquidity_usd'])} on the side of its Solana pools that you can sell into."
+    if r.get("retail_status") == "NO_ROUTE":
+        text += " Jupiter found no way to sell even $100 of it."
+    elif pd.notna(r.get("retail_usdc_out")):
+        text += f" Selling $100 through Jupiter returns ${r['retail_usdc_out']:.2f}."
+    else:
+        text += " The $100 Jupiter quote was not available in this run."
+    return text
+
+
+def match_coin(listed, text):
+    """Coins matching what the user typed: an option from the list, a symbol in any case, a Solana mint
+    address, or else part of a coin's name (e.g. "paypal")."""
+    hit = listed[(listed["label"] == text) | (listed["symbol"].str.lower() == text.lower())
+                 | (listed["mint"] == text)]
+    if hit.empty:
+        hit = listed[listed["name"].fillna("").str.lower().str.contains(text.lower(), regex=False)]
+    return hit
+
+
+st.subheader("Check a coin")
+if health is not None and ready("labels"):
+    listed = df(con, """
+        select l.id, l.symbol, l.treatment, l.note, s.name, s.mint
+        from labels l
+        left join (select id, arg_max(name, fetched_at) as name, arg_max(mint, fetched_at) as mint
+                   from stablecoins group by id) s on s.id = l.id
+        order by l.symbol""")
+    # Each option shows symbol and name, so a user can click to browse or type either one to filter the list.
+    # Anything else typed (another spelling, a Solana mint address) is matched below.
+    listed["label"] = listed["symbol"] + "  ·  " + listed["name"].fillna("")
+    typed = st.selectbox("Which Solana stablecoin do you hold, or plan to accept?", listed["label"].tolist(),
+                         index=None, accept_new_options=True, key="check_coin_label",
+                         placeholder="Click to choose from the list, or type a symbol, name or Solana mint address")
+    pick = None
+    if typed:
+        text = typed.strip()
+        hit = match_coin(listed, text)
+        if hit.empty:
+            st.info(f"'{text}' is not in CoinGecko's list of stablecoins on Solana. Check the spelling, or paste "
+                    "the token's Solana mint address.")
+        elif len(hit) > 1:
+            st.info("More than one coin matches: " + ", ".join(hit["symbol"]) + ". Pick one from the list.")
+        else:
+            pick = hit["symbol"].iloc[0]
+    st.session_state["check_coin"] = pick
+    if pick:
+        row = health[health["symbol"] == pick]
+        with st.container(border=True):
+            if row.empty:  # left out of the health check
+                lab = listed[listed["symbol"] == pick].iloc[0]
+                st.markdown(f"#### {pick} is not graded")
+                st.markdown(f"{TREATMENT_TEXT.get(lab['treatment'], lab['treatment'])}. "
+                            + (lab["note"] if isinstance(lab["note"], str) else ""))
+            else:
+                r = row.iloc[0]
+                problems = []
+                if r["liquidity_grade"] == "Fail":
+                    problems.append("hard to sell on Solana")
+                if r["peg_grade"] == "Fail":
+                    problems.append("has not held its target")
+                if r["all_pass"]:
+                    head = "No exit problem found in this data"
+                elif problems:
+                    head = "Warning: " + " and ".join(problems)
+                elif r["peg_grade"] in ("Thin trading", "Too new"):
+                    head = "Not enough trading history to judge the price"
+                else:
+                    head = "Worth a closer look"
+                st.markdown(f"#### {pick}: {head}")
+                c1, c2 = st.columns(2)
+                c1.markdown(f"**Price check** {badge(r['peg_grade'])}  \n{price_reason(r)}")
+                c2.markdown(f"**Liquidity on Solana** {badge(r['liquidity_grade'])}  \n{liquidity_reason(r)}")
+                extra = []
+                if pd.notna(r.get("largest_unknown_pct")):
+                    extra.append(f"Largest unidentified holder: {r['largest_unknown_pct']:.1f}% of the Solana supply "
+                                 f"({money(r.get('largest_unknown_usd'))}).")
+                    if r.get("exit_status") == "OK" and pd.notna(r.get("exit_fraction_2pct")):
+                        extra.append(f"In the stress test, {r['exit_fraction_2pct']:.0%} of that wallet could be "
+                                     "sold within 2%.")
+                    elif r.get("exit_status") == "NO_FILL_2PCT":
+                        extra.append("In the stress test, less than 1% of that wallet could be sold within 2%.")
+                links = (f"[CoinGecko](https://www.coingecko.com/en/coins/{r['id']}) · "
+                         f"[Solscan](https://solscan.io/token/{r['mint']})")
+                st.caption(" ".join(extra) + f" Stress test is not graded. · {links}")
+            st.caption("Not a safety rating: reserves, redemption terms and contract risk are not checked.")
+
 # Key findings: written by hand in findings.md, each one backed by a number on this page
 if os.path.exists("findings.md"):
     st.subheader("Key findings")
     st.markdown(open("findings.md", encoding="utf-8").read())
-
-health = None
-if ready("labels", "peg", "liquidity", "health"):
-    health = add_grades(df(con, "select * from health"))
 
 # ---------- Funnel: how many coins survive each step ----------
 
@@ -461,7 +579,8 @@ if ready("labels"):
     coins = df(con, f"""select symbol, treatment, currency from labels
                         where treatment in {GRADED_SQL} order by symbol""")
     names = coins["symbol"].tolist()
-    default = names.index("PYUSD") if "PYUSD" in names else 0
+    checked = st.session_state.get("check_coin")
+    default = names.index(checked) if checked in names else (names.index("PYUSD") if "PYUSD" in names else 0)
     pick = st.selectbox("Coin", names, index=default)
     info = coins[coins["symbol"] == pick].iloc[0]
     p = df(con, f"""

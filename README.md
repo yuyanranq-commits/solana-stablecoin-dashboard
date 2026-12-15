@@ -12,9 +12,7 @@ Data by [CoinGecko API](https://www.coingecko.com/en/api).
 
 ## Who it is for
 
-This is for anyone considering a long-tail stablecoin on Solana, especially if they need to sell it later.
-
-A coin can stay close to $1 and still be difficult to exit. I built this dashboard to check both sides: its price history and the liquidity available when selling on Solana.
+Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO treasurer choosing where to park funds, a merchant asked to accept a new stablecoin, or a user who received one. Price charts alone say a coin is fine; this app checks whether you could get your dollar back. Pick a coin at the top of the app for a plain-English answer with the reason behind each grade, or scroll down to compare every coin.
 
 ## What it found (2026-12-14 snapshot)
 
