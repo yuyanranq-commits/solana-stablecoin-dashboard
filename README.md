@@ -14,13 +14,14 @@ Data by [CoinGecko API](https://www.coingecko.com/en/api).
 
 Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO treasurer choosing where to park funds, a merchant asked to accept a new stablecoin, or a user who received one. Price charts alone say a coin is fine; this app checks whether you could get your dollar back. Pick a coin at the top of the app for a plain-English answer with the reason behind each grade, or scroll down to compare every coin.
 
-## What it found (2026-12-14 snapshot)
+## What it found (2026-12-15 snapshot)
 
-- Only **7 of 62** long-tail stablecoins on Solana pass both checks (8 before pools against worthless tokens were excluded; see Method, step 3).
-- **USDP** stayed close to $1 all year, but on Solana the side you can sell into holds only **$917**; a **$100** sale returned **$54** on 12-13 and found no route on 12-14.
+- Only **7 of 62** long-tail stablecoins on Solana pass both checks.
+- **Pools against worthless tokens look like liquidity.** **USDS**'s pools add up to **$31.5M**, but **$30.7M** of that is one pool against an unknown token that traded **$0** that day; against USDC, USDT or SOL there is only **$402K**. Even USDT has a "USDC / USDT" pool showing **$5.7B** whose "USDC" is a look-alike token, so tokens are matched by address, never by name.
+- **USDP** never moved more than 0.8% from $1 all year, but on Solana the side you can sell into holds only **$917**, and a **$100** sale through Jupiter returned **$34**.
 - **USAD**'s pools look like **$1.05M**, but the side you can sell into holds **$28**.
 - **EURCV** trades about **$28M a day** across all markets, yet has **no Solana pool**.
-- **32 of the 62** trade less than $100K a day anywhere; **20 of the 62** cannot be sold even for $100 through Jupiter.
+- **32 of the 62** trade less than $100K a day anywhere; **19 of the 62** cannot be sold even for $100 through Jupiter.
 
 All counts are out of the 62 long-tail coins checked (64 including the references USDC and USDT). The app recomputes its key findings from the latest data at every refresh and shows the refresh time at the top of the page; the list above is a dated snapshot.
 

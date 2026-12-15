@@ -78,9 +78,18 @@ def sql_body(path):
     return "".join(lines).strip().rstrip(";")
 
 
-@st.cache_resource(ttl="1h")  # reload at most hourly, so a new daily snapshot shows up
-def load():
-    """In-memory DuckDB with snapshot tables and the views from sql/. Returns (con, errors, built)."""
+def data_version():
+    """Changes whenever a snapshot file, SQL file or review.csv changes (each refresh commit rewrites the snapshot),
+    so load() below reloads at once instead of serving the old data until the cache expires."""
+    files = (glob.glob(os.path.join(SNAPSHOT_DIR, "*.parquet")) + glob.glob(os.path.join(SQL_DIR, "*.sql"))
+             + ["review.csv"])
+    return tuple(sorted((f, os.path.getmtime(f), os.path.getsize(f)) for f in files))
+
+
+@st.cache_resource(ttl="1h")  # cached per data_version: new data or SQL is picked up right away
+def load(version):
+    """In-memory DuckDB with snapshot tables and the views from sql/. Returns (con, errors, built).
+    version is only the cache key (see data_version)."""
     con = duckdb.connect()
     for path in sorted(glob.glob(os.path.join(SNAPSHOT_DIR, "*.parquet"))):
         name = os.path.splitext(os.path.basename(path))[0]
@@ -168,7 +177,7 @@ def money(v):
 
 # ---------- Page ----------
 
-base_con, errors, built = load()
+base_con, errors, built = load(data_version())
 con = base_con.cursor()  # one cursor per page run; the cached connection is shared by all visitors
 
 st.title("Solana Long-Tail Stablecoin Health Check")
