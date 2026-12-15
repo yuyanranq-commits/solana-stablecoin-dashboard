@@ -30,16 +30,13 @@ All counts are out of the 62 long-tail coins checked (64 including the reference
 
 Each row is one stablecoin, with the price check and the Solana liquidity check graded separately, so you can see exactly why a coin passes, needs a closer look, or fails.
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/3_risk_matrix.png" alt="Risk matrix: price check x liquidity on Solana"></td>
-    <td width="50%"><img src="docs/4_stress_test.png" alt="Stress test: could the largest unidentified wallet get out?"></td>
-  </tr>
-  <tr>
-    <td><b>Risk matrix</b>: coins that hold $1 but cannot be sold on Solana sit in the top-right cells.</td>
-    <td><b>Stress test</b>: how much of the largest unidentified wallet could be sold within 2%.</td>
-  </tr>
-</table>
+![Heatmap: every coin grouped by its result](docs/3_risk_matrix.png)
+
+**Heatmap**: every coin is a tile, grouped and coloured by its result. The red group, "Holds $1, hard to sell", is the trap a price chart cannot show.
+
+![Stress test: could the biggest unknown holder get out?](docs/4_stress_test.png)
+
+**Stress test**: how much of each coin's biggest unidentified wallet could be sold within 2%, in four plain groups.
 
 ## How it works
 

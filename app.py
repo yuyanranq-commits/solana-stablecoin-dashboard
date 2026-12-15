@@ -32,6 +32,7 @@ OFFPEG_BAND = 0.005                          # a day is off target if the price 
 TREASURY_HINT = 30                           # largest unidentified holder above this % of supply may be the issuer
 RETAIL_MIN_OUT = 98                          # selling $100 through Jupiter must return at least $98
                                              # (the same 2% yardstick), otherwise liquidity fails
+HUGE_WALLET = 100_000_000                    # bigger than any Solana pool: usually the issuer or a custodian
 SINGLE_WALLET = 90                           # one unidentified wallet above this % of supply = mostly one wallet
 MIN_DAYS = 30                                # fewer days of price history than this: too new to judge
 MIN_MEDIAN_VOLUME = 100_000                  # 90-day median daily volume (USD) needed to grade the peg
@@ -175,8 +176,11 @@ meta = df(con, "select * from meta order by fetched_at desc limit 1")
 fetched = pd.to_datetime(meta["fetched_at"].iloc[0], utc=True).strftime("%Y-%m-%d %H:%M UTC")  # always UTC
 age_h = (pd.Timestamp.now(tz="UTC") - pd.to_datetime(meta["fetched_at"].iloc[0], utc=True)).total_seconds() / 3600
 age_text = "less than 1 hour ago" if age_h < 1 else f"{age_h:.0f} hour{'' if round(age_h) == 1 else 's'} ago"
-st.caption(f"Data updated {fetched} ({age_text}; refreshed automatically every 6 hours) · "
+st.caption(f"Data updated {fetched} ({age_text}; refreshed automatically about every 6 hours) · "
            f"{CG_CREDIT} · Solana on-chain supply via Solana RPC · Exit quotes via Jupiter")
+
+if age_h > 9:  # a scheduled refresh was missed or is late
+    st.info(f"The automatic refresh is running late: the numbers below are from {fetched}.")
 
 latest = df(con, """
     select max(fetched_at) as t from stablecoins union all select max(fetched_at) from solana_pools
@@ -221,6 +225,33 @@ def price_reason(r):
     if r["offpeg_rate"] == 0:
         return f"Never more than {OFFPEG_BAND:.1%} {target} in the last {r['days']:.0f} days."
     return f"More than {OFFPEG_BAND:.1%} {target} on {r['offpeg_rate']:.1%} of the last {r['days']:.0f} days."
+
+
+def holder_result(r):
+    """The stress test in one line, in the same four groups as the stress-test section: (title, colour, text)."""
+    pct, usd = r.get("largest_unknown_pct"), r.get("largest_unknown_usd")
+    status, frac = r.get("exit_status"), r.get("exit_fraction_2pct")
+    if status == "NO_UNKNOWN_HOLDER" or pd.isna(pct):
+        return ("No unknown holder", "green",
+                "Every big holder among the top 40 is a known name or a pool, so there is no unknown wallet to test.")
+    who = f"The biggest unknown holder has {pct:.1f}% of the Solana supply" + (f" ({money(usd)})" if pd.notna(usd) else "")
+    if status == "REF_NO_ROUTE":
+        return ("Not testable", "gray", who + ". Jupiter found no way to sell even $100, so it could not be tested.")
+    if r.get("peg_grade") == "Too new" or pd.isna(usd):  # dollar values of brand-new coins are unreliable
+        return ("Not testable", "gray", f"The biggest unknown holder has {pct:.1f}% of the Solana supply. "
+                                        "There is too little data to test it.")
+    share = 0 if pd.isna(frac) else frac
+    if share >= 1:
+        return ("Could sell all of it", "green", who + ", and all of it could be sold within 2%.")
+    if share >= 0.1:
+        return ("Could sell part of it", "orange", who + f"; about {share:.0%} of it could be sold within 2%.")
+    if usd >= HUGE_WALLET:
+        return ("Almost none, but the wallet is huge", "gray",
+                who + "; at most 1% could be sold within 2%. A wallet this big is usually the issuer or a custodian, "
+                      "who redeem directly, so this is not a warning on its own.")
+    return ("Almost none: the warning sign", "red",
+            who + "; at most 1% could be sold within 2%. If this holder sold, the price on Solana would drop for "
+                  "everyone else.")
 
 
 def liquidity_reason(r):
@@ -300,19 +331,13 @@ if health is not None and ready("labels"):
                 c1, c2 = st.columns(2)
                 c1.markdown(f"**Price check** {badge(r['peg_grade'])}  \n{price_reason(r)}")
                 c2.markdown(f"**Liquidity on Solana** {badge(r['liquidity_grade'])}  \n{liquidity_reason(r)}")
-                extra = []
-                if pd.notna(r.get("largest_unknown_pct")):
-                    usd = r.get("largest_unknown_usd")
-                    extra.append(f"Largest unidentified holder: {r['largest_unknown_pct']:.1f}% of the Solana supply"
-                                 + (f" ({money(usd)})." if pd.notna(usd) else "."))
-                    if r.get("exit_status") == "OK" and pd.notna(r.get("exit_fraction_2pct")):
-                        extra.append(f"In the stress test, {r['exit_fraction_2pct']:.0%} of that wallet could be "
-                                     "sold within 2%.")
-                    elif r.get("exit_status") == "NO_FILL_2PCT":
-                        extra.append("In the stress test, less than 1% of that wallet could be sold within 2%.")
+                if "exit_status" in r.index:
+                    title, color, text = holder_result(r)
+                    st.markdown(f"**If the biggest unknown holder sold** :gray[(stress test, for reference only, "
+                                f"not graded)]: :{color}[**{title}**]  \n{text}")
                 links = (f"[CoinGecko](https://www.coingecko.com/en/coins/{r['id']}) · "
                          f"[Solscan](https://solscan.io/token/{r['mint']})")
-                st.caption(" ".join(extra) + f" Stress test is not graded. · {links}")
+                st.caption(links)
             st.caption("Not a safety rating: reserves, redemption terms and contract risk are not checked.")
 
 # ---------- Key findings: computed from the current data, so they change with every refresh ----------
@@ -484,48 +509,102 @@ else:
 # ---------- Risk matrix: price check x liquidity, to find coins that hold $1 but cannot be sold ----------
 
 st.subheader("Holds $1, but can you sell it?")
+VERDICTS = [  # (group, tile colour, text colour, what it means); the order is the order on the map
+    ("Holds $1, hard to sell", "#dc3c3d", "white", "Price check passes or is close, but liquidity on Solana fails."),
+    ("Passes both checks", "#0aac23", "white", "Holds its target and can be sold on Solana."),
+    ("Off target", "#8f1d1d", "white", "The price check fails: it has not held its target."),
+    ("Worth a closer look", "#fbb315", "#1f1f1f", "No check fails, but at least one is only Watch."),
+    ("Barely traded", "#e4e2dd", "#5f5f5f", "Too little trading or history to trust the price."),
+]
+
+
+def verdict(r):
+    if r["all_pass"]:
+        return "Passes both checks"
+    if r["peg_grade"] in ("Thin trading", "Too new", "No data"):
+        return "Barely traded"
+    if r["peg_grade"] == "Fail":
+        return "Off target"
+    if r["liquidity_grade"] == "Fail":
+        return "Holds $1, hard to sell"
+    return "Worth a closer look"
+
+
 if health is not None:
-    st.markdown(f"Showing **{view}** ({len(health_view)} coins). "
-                "Change this with the filter above the health table; choose **All** to see every coin.")
-    PEG_ROWS = ["Pass", "Watch", "Fail", "Thin trading"]
-    if (health_view["peg_grade"] == "Too new").any():
-        PEG_ROWS.append("Too new")
-    if (health_view["peg_grade"] == "No data").any():  # missing price data: only shown when it occurs
-        PEG_ROWS.append("No data")
-    LIQ_COLS = ["Pass", "Watch", "Fail"]
-    TINT = {"good": "#b9e4b4", "watch": "#f8d88f", "bad": "#f4b6b6", "none": "#dcdad5"}
+    st.markdown(f"Each tile is one coin, grouped and coloured by its result; all tiles are the same size. "
+                f"Showing **{view}** "
+                f"({len(health_view)} coins); change this with the filter above the health table.")
+    m = health_view.copy()
+    m["verdict"] = m.apply(verdict, axis=1)
+    # Every tile is the same size: "value on Solana" is unreliable for some coins (supply parked in one
+    # wallet), so size would suggest an importance the data cannot support. Colour carries the result.
+    m["size"] = 1.0
+    m["text"] = ("Price " + m["peg_grade"] + "<br>Liquidity " + m["liquidity_grade"])
+    labels, parents, values, marker, texts, hover, fonts = [], [], [], [], [], [], []
+    for g, c, fc, meaning in VERDICTS:
+        part = m[m["verdict"] == g].sort_values("solana_value_usd", ascending=False)
+        if part.empty:
+            continue
+        labels.append(f"{g} ({len(part)})"); parents.append(""); values.append(part["size"].sum())
+        marker.append(c); texts.append(""); hover.append(meaning); fonts.append(fc)
+        for r in part.itertuples():
+            labels.append(r.symbol + ("*" if r.symbol in REFERENCE else "")); parents.append(f"{g} ({len(part)})")
+            values.append(r.size); marker.append(c); texts.append(r.text); fonts.append(fc)
+            hover.append(f"Price check: {r.peg_grade}<br>Liquidity on Solana: {r.liquidity_grade}"
+                         f"<br>Value on Solana: {money(r.solana_value_usd)}")
+    fig = go.Figure(go.Treemap(
+        labels=labels, parents=parents, values=values, branchvalues="total", sort=False,
+        marker=dict(colors=marker, line=dict(width=2, color="white")),
+        text=texts, customdata=hover, textinfo="label+text",
+        texttemplate="<b>%{label}</b><br>%{text}", textfont=dict(color=fonts, size=13),
+        hovertemplate="<b>%{label}</b><br>%{customdata}<extra></extra>",
+        pathbar=dict(visible=False), tiling=dict(pad=2)))
+    fig.update_layout(height=560, margin=dict(l=0, r=0, t=0, b=0))
+    st.plotly_chart(fig, width="stretch")
+    st.caption("Groups, in order: " + "; ".join(f"**{g}**: {meaning.rstrip('.')}" for g, _, _, meaning in VERDICTS)
+               + f". Within a group, coins are ordered by value on Solana. * = reference coin (USDC, USDT). Click a group to "
+               "zoom in. " + CG_CREDIT)
 
-    def tint(peg, liq):
-        if peg in ("Thin trading", "Too new", "No data"):
-            return TINT["none"]
-        if "Fail" in (peg, liq):
-            return TINT["bad"]
-        if "Watch" in (peg, liq):
-            return TINT["watch"]
-        return TINT["good"]
+    with st.expander("Show as a table: price check x liquidity on Solana"):
+        PEG_ROWS = ["Pass", "Watch", "Fail", "Thin trading"]
+        if (health_view["peg_grade"] == "Too new").any():
+            PEG_ROWS.append("Too new")
+        if (health_view["peg_grade"] == "No data").any():  # missing price data: only shown when it occurs
+            PEG_ROWS.append("No data")
+        LIQ_COLS = ["Pass", "Watch", "Fail"]
+        TINT = {"good": "#b9e4b4", "watch": "#f8d88f", "bad": "#f4b6b6", "none": "#dcdad5"}
 
-    def coin_names(peg, liq):
-        part = health_view[(health_view["peg_grade"] == peg) & (health_view["liquidity_grade"] == liq)]
-        part = part.sort_values("solana_value_usd", ascending=False)
-        names = [f"<b>{c}</b>*" if c in REFERENCE else c for c in part["symbol"]]
-        return ", ".join(names) if names else "–"
+        def tint(peg, liq):
+            if peg in ("Thin trading", "Too new", "No data"):
+                return TINT["none"]
+            if "Fail" in (peg, liq):
+                return TINT["bad"]
+            if "Watch" in (peg, liq):
+                return TINT["watch"]
+            return TINT["good"]
 
-    cell = "padding:10px;border:2px solid var(--background-color, #fff);color:#1f1f1f;vertical-align:top"
-    head = "padding:8px;font-weight:600;text-align:left"
-    html = [f"<table style='width:100%;border-collapse:collapse;font-size:14px'>",
-            f"<tr><th style='{head}'>Price check ↓ / Liquidity on Solana →</th>"
-            + "".join(f"<th style='{head}'>{c}</th>" for c in LIQ_COLS) + "</tr>"]
-    for peg in PEG_ROWS:
-        row = f"<tr><th style='{head}'>{peg}</th>"
-        for liq in LIQ_COLS:
-            row += f"<td style='{cell};background:{tint(peg, liq)}'>{coin_names(peg, liq)}</td>"
-        html.append(row + "</tr>")
-    html.append("</table>")
-    st.markdown("".join(html), unsafe_allow_html=True)
-    st.caption(f"Showing: {view}. Rows: price check grade. Columns: Solana exit liquidity grade. * = reference coin (USDC, USDT). "
-               "Top-left holds $1 and is liquid on Solana; the Peg Pass / Liquidity Fail cell holds $1 "
-               "but is hard to sell on Solana; Thin trading = under " + money(MIN_MEDIAN_VOLUME) + " traded per day across "
-               "all markets, too little to judge the peg. " + CG_CREDIT)
+        def coin_names(peg, liq):
+            part = health_view[(health_view["peg_grade"] == peg) & (health_view["liquidity_grade"] == liq)]
+            part = part.sort_values("solana_value_usd", ascending=False)
+            names = [f"<b>{c}</b>*" if c in REFERENCE else c for c in part["symbol"]]
+            return ", ".join(names) if names else "–"
+
+        cell = "padding:10px;border:2px solid var(--background-color, #fff);color:#1f1f1f;vertical-align:top"
+        head = "padding:8px;font-weight:600;text-align:left"
+        html = [f"<table style='width:100%;border-collapse:collapse;font-size:14px'>",
+                f"<tr><th style='{head}'>Price check ↓ / Liquidity on Solana →</th>"
+                + "".join(f"<th style='{head}'>{c}</th>" for c in LIQ_COLS) + "</tr>"]
+        for peg in PEG_ROWS:
+            row = f"<tr><th style='{head}'>{peg}</th>"
+            for liq in LIQ_COLS:
+                row += f"<td style='{cell};background:{tint(peg, liq)}'>{coin_names(peg, liq)}</td>"
+            html.append(row + "</tr>")
+        html.append("</table>")
+        st.markdown("".join(html), unsafe_allow_html=True)
+        st.caption(f"Showing: {view}. Rows: price check grade. Columns: Solana exit liquidity grade. * = reference coin (USDC, USDT). "
+                   "Top-left holds $1 and is liquid on Solana; the Peg Pass / Liquidity Fail cell holds $1 "
+                   "but is hard to sell on Solana; Thin trading = under " + money(MIN_MEDIAN_VOLUME) + " traded per day across "
+                   "all markets, too little to judge the peg. " + CG_CREDIT)
 else:
     st.info("The risk matrix appears once the health table is ready.")
 
@@ -544,59 +623,75 @@ def exit_level(row):
     return None
 
 
-st.subheader("Stress test: if the biggest unknown wallet sold, could the market take it?")
+st.subheader("Stress test: if the biggest unknown holder sold, could the market take it?")
 if health is not None and "exit_status" in health.columns:
     st.markdown(
-        "This is **not part of the grade**. It asks: if the biggest holder whose identity we do not know "
-        "sold everything on Solana, could the market take it?\n\n"
-        "**Which wallet is tested.** We start from CoinGecko's top 40 holders of the coin and remove two kinds "
-        "of address: holders CoinGecko labels (exchanges, protocols, issuers), and program-controlled addresses "
-        "(pools, vaults, escrows: addresses off the ed25519 curve, so no private key exists for them; this is a heuristic "
-        "on the address itself, and which program owns them is not verified; "
-        "most are part of the market rather than a seller). The largest wallet left is tested. Jupiter quotes how much of it "
-        "could be sold while losing at most 2%.\n\n"
-        "**How to read the chart.** Each dot is one coin.\n"
-        "- **Left to right**: how much that wallet holds, in US dollars. Each grid line is 10 times more.\n"
-        "- **Bottom to top**: how much of that wallet could be sold within 2% (100% = all of it).\n"
-        "- **Top row**: the whole wallet could leave without moving the price. Nothing to worry about.\n"
-        "- **Bottom right**: wallets worth hundreds of millions of dollars or more. No Solana pool can absorb "
-        "that, but such wallets are usually the issuer or a custodian, which redeem with the issuer instead of "
-        "selling on a DEX. Not a warning on its own.\n"
-        "- **Bottom middle**: the real warning sign. The wallet is not huge, yet the market still cannot "
-        "take even a small part of it, so if that holder sold, the price would drop for everyone else."
+        "**Not part of the grade.** For each coin we take its biggest holder that is neither a known name "
+        "(exchange, protocol, issuer) nor a pool or vault, and ask Jupiter: how much of that wallet could be sold "
+        "on Solana while losing at most 2%? Coins fall into four groups:"
     )
     hv = health_view.copy()
     hv["level"] = hv.apply(exit_level, axis=1)
     # Coins marked Too new are left out: a few days of data often come with placeholder supply values
-    pts = hv[hv["level"].notna() & (hv["largest_unknown_usd"] > 0) & (hv["peg_grade"] != "Too new")].copy()
-    if not pts.empty:
-        # Name every coin in the low rows (the ones that cannot get out); in the high rows only the 3 largest.
-        # Labels alternate above/below along each row so neighbours do not overlap. Hover shows every coin.
-        pts["rank_in_level"] = pts.groupby("level")["largest_unknown_usd"].rank(ascending=False)
-        low = pts["level"].isin(["Under 1%", "1%", "10%"])
-        pts["label"] = pts["symbol"].where(low | (pts["rank_in_level"] <= 3), "")
-        pts = pts.sort_values("largest_unknown_usd")
-        pts["pos"] = pts.groupby("level").cumcount().map(lambda i: "top center" if i % 2 == 0 else "bottom center")
-        pts["loss_all"] = pts["full_impact"].apply(lambda v: "no route" if pd.isna(v) else f"{v:.1%}")
-        fig = go.Figure(go.Scatter(
-            x=pts["largest_unknown_usd"], y=pts["level"], mode="markers+text", text=pts["label"],
-            textposition=pts["pos"], textfont={"size": 11},
-            marker={"size": 10, "line": {"width": 2, "color": "white"},
-                    "color": [SERIES_REFERENCE if c in REFERENCE else SERIES_LONG_TAIL for c in pts["symbol"]]},
-            customdata=pts[["symbol", "largest_unknown_pct", "loss_all"]],
-            hovertemplate="<b>%{customdata[0]}</b><br>Largest unknown wallet: $%{x:,.0f} "
-                          "(%{customdata[1]:.1f}% of supply)<br>Sellable within 2%: %{y}"
-                          "<br>Loss if it sold everything: %{customdata[2]}<extra></extra>"))
-        fig.update_layout(
-            height=420, margin=dict(l=10, r=10, t=10, b=10), showlegend=False,
-            xaxis=dict(type="log", title="Largest unidentified wallet (USD, log scale)", gridcolor="#eeeeee"),
-            yaxis=dict(type="category", categoryorder="array", categoryarray=EXIT_LEVELS,
-                       title="Share of it sellable within 2%", gridcolor="#eeeeee"))
-        st.plotly_chart(fig, width="stretch")
-        st.caption(f"Showing: {view}. Orange = reference coin (USDC, USDT). Hover over a dot for the coin, "
-                   "the wallet's share of supply and the loss if it sold everything at once. Coin names are shown "
-                   "for every dot in the bottom three rows and for the three largest wallets in the others. "
-                   "Quotes are estimates, not executed trades. Exit quotes: Jupiter · " + CG_CREDIT)
+    tested = hv[hv["level"].notna() & (hv["largest_unknown_usd"] > 0) & (hv["peg_grade"] != "Too new")].copy()
+    frac = tested["exit_fraction_2pct"].fillna(0)  # NO_FILL_2PCT = under 1%
+    groups = [
+        ("Could sell all of it", "green",
+         "The market could take the whole wallet within 2%. Nothing to worry about here.",
+         tested[frac >= 1]),
+        ("Could sell part of it", "orange",
+         "Between 10% and 50% of the wallet could be sold within 2%.",
+         tested[(frac >= 0.1) & (frac < 1)]),
+        ("Almost none, but the wallet is huge", "gray",
+         f"At most 1% could be sold, but the wallet holds over {money(HUGE_WALLET)}: more than any Solana pool. "
+         "Such wallets are usually the issuer or a custodian, who redeem directly. Not a warning on its own.",
+         tested[(frac < 0.1) & (tested["largest_unknown_usd"] >= HUGE_WALLET)]),
+        ("Almost none: the warning sign", "red",
+         f"At most 1% could be sold, and the wallet is under {money(HUGE_WALLET)}. If this holder sold, the "
+         "price on Solana would drop for everyone else.",
+         tested[(frac < 0.1) & (tested["largest_unknown_usd"] < HUGE_WALLET)]),
+    ]
+    cols = st.columns(4)
+    for col, (title, color, meaning, g) in zip(cols, groups):
+        with col.container(border=True):
+            st.markdown(f"**:{color}[{title}]**  \n:{color}[**{len(g)}**] coin{'' if len(g) == 1 else 's'}")
+            st.caption(meaning)
+            g = g.sort_values("largest_unknown_usd", ascending=False)
+            st.markdown("  \n".join(f"{r.symbol}: wallet {money(r.largest_unknown_usd)}" for r in g.itertuples())
+                        or "–")
+    st.caption("Wallet = the biggest unidentified holder's balance. Quotes are Jupiter estimates, not executed "
+               "trades, and test a hypothetical sale; they do not predict that anyone will sell. "
+               "Exit quotes: Jupiter · " + CG_CREDIT)
+
+    with st.expander("Show every coin on one chart"):
+        pts = tested.copy()
+        if not pts.empty:
+            pts["rank_in_level"] = pts.groupby("level")["largest_unknown_usd"].rank(ascending=False)
+            low = pts["level"].isin(["Under 1%", "1%", "10%"])
+            pts["label"] = pts["symbol"].where(low | (pts["rank_in_level"] <= 3), "")
+            pts = pts.sort_values("largest_unknown_usd")
+            pts["pos"] = pts.groupby("level").cumcount().map(lambda i: "top center" if i % 2 == 0 else "bottom center")
+            pts["loss_all"] = pts["full_impact"].apply(lambda v: "no route" if pd.isna(v) else f"{v:.1%}")
+            fig = go.Figure(go.Scatter(
+                x=pts["largest_unknown_usd"], y=pts["level"], mode="markers+text", text=pts["label"],
+                textposition=pts["pos"], textfont={"size": 11},
+                marker={"size": 10, "line": {"width": 2, "color": "white"},
+                        "color": [SERIES_REFERENCE if c in REFERENCE else SERIES_LONG_TAIL for c in pts["symbol"]]},
+                customdata=pts[["symbol", "largest_unknown_pct", "loss_all"]],
+                hovertemplate="<b>%{customdata[0]}</b><br>Largest unknown wallet: $%{x:,.0f} "
+                              "(%{customdata[1]:.1f}% of supply)<br>Sellable within 2%: %{y}"
+                              "<br>Loss if it sold everything: %{customdata[2]}<extra></extra>"))
+            fig.add_vline(x=HUGE_WALLET, line_width=1, line_dash="dot", line_color="#9c9c9c")
+            fig.update_layout(
+                height=420, margin=dict(l=10, r=10, t=10, b=10), showlegend=False,
+                xaxis=dict(type="log", title="Biggest unidentified wallet (USD; each grid line is 10x more)",
+                           gridcolor="#eeeeee"),
+                yaxis=dict(type="category", categoryorder="array", categoryarray=EXIT_LEVELS,
+                           title="Share of it sellable within 2%", gridcolor="#eeeeee"))
+            st.plotly_chart(fig, width="stretch")
+            st.caption(f"Each dot is one coin. Higher = more of the wallet could leave. Right of the dotted line = "
+                       f"wallets over {money(HUGE_WALLET)}. Orange = reference coin (USDC, USDT). Showing: {view}.")
+
     no_route = hv[hv["exit_status"] == "REF_NO_ROUTE"]["symbol"].tolist()
     if no_route:
         st.markdown(f"**Not testable, Jupiter finds no route even for a $100 sale** ({len(no_route)}): "

@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:                 # never run two refreshes at the same time
+  group: data-refresh
+  cancel-in-progress: false
+
 jobs:
   refresh:
     runs-on: ubuntu-latest
@@ -41,4 +45,10 @@ jobs:
           git add snapshot
           git diff --cached --quiet && echo "No changes" && exit 0
           git commit -m "Data refresh"
-          git push
+          # Someone may have pushed while this ran: put the new data on top of their commits, then push.
+          # On a clash in snapshot/, keep the data from this run (in a rebase, "theirs" = this run's commit).
+          for i in 1 2 3; do
+            git pull --rebase -X theirs && git push && exit 0
+            sleep 10
+          done
+          exit 1
