@@ -58,6 +58,16 @@ TREATMENT_TEXT = {
 }
 
 st.set_page_config(page_title="Solana Long-Tail Stablecoin Health Check", layout="wide")
+# Readability: larger body text, captions dark enough to read, a clear size step for section titles
+st.markdown("""<style>
+[data-testid="stMarkdownContainer"] p, [data-testid="stMarkdownContainer"] li { font-size: 1.06rem; line-height: 1.6; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { font-size: 0.95rem !important; color: #4a4a4a !important; }
+h2 { font-size: 1.9rem !important; padding-top: 1.6rem !important; }
+.big-grade { font-size: 1.6rem; font-weight: 700; line-height: 1.2; }
+.big-count { font-size: 2.4rem; font-weight: 700; line-height: 1.1; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] * { font-size: 2.6rem !important; font-weight: 700 !important; line-height: 1.2 !important; }
+[data-testid="stMetricLabel"] p { font-size: 1rem !important; }
+</style>""", unsafe_allow_html=True)
 
 
 # ---------- Data: load the snapshot and build the views from sql/ ----------
@@ -204,8 +214,16 @@ if ready("labels", "peg", "liquidity", "health"):
 GRADE_COLOR = {"Pass": "green", "Watch": "orange", "Fail": "red"}
 
 
+HEX = {"green": "#0a8f1e", "orange": "#c77c00", "red": "#c62828", "gray": "#6b6b6b"}
+
+
 def badge(g):
     return f":{GRADE_COLOR.get(g, 'gray')}[**{g}**]"
+
+
+def big_grade(label, g):
+    color = HEX[GRADE_COLOR.get(g, "gray")]
+    return f"**{label}**<br><span class='big-grade' style='color:{color}'>{g}</span>"
 
 
 def price_reason(r):
@@ -335,8 +353,10 @@ if health is not None and ready("labels"):
                     head = "Worth a closer look"
                 st.markdown(f"#### {pick}: {head}")
                 c1, c2 = st.columns(2)
-                c1.markdown(f"**Price check** {badge(r['peg_grade'])}  \n{price_reason(r)}")
-                c2.markdown(f"**Liquidity on Solana** {badge(r['liquidity_grade'])}  \n{liquidity_reason(r)}")
+                c1.markdown(big_grade("Price check", r["peg_grade"]), unsafe_allow_html=True)
+                c1.markdown(price_reason(r))
+                c2.markdown(big_grade("Liquidity on Solana", r["liquidity_grade"]), unsafe_allow_html=True)
+                c2.markdown(liquidity_reason(r))
                 if "exit_status" in r.index:
                     title, color, text = holder_result(r)
                     st.markdown(f"**If the biggest unknown holder sold** :gray[(stress test, for reference only, "
@@ -390,7 +410,16 @@ def key_findings(h):
 
 if health is not None:
     st.subheader("Key findings")
-    st.caption(f"Computed from the data updated {fetched}, and recomputed at every refresh.")
+    lt_ = health[~health["symbol"].isin(REFERENCE)]
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Pass both checks", f"{int(lt_['all_pass'].sum())} of {len(lt_)}", border=True)
+    k2.metric("Price Pass, liquidity Fail", int(((lt_["peg_grade"] == "Pass") & (lt_["liquidity_grade"] == "Fail")).sum()),
+              border=True)
+    k3.metric("Barely traded", int((lt_["peg_grade"] == "Thin trading").sum()), border=True)
+    if "retail_status" in lt_.columns:
+        k4.metric("Cannot sell even $100", int((lt_["retail_status"] == "NO_ROUTE").sum()), border=True)
+    st.caption(f"Long-tail coins only (USDC and USDT excluded). Computed from the data updated {fetched}, "
+               "and recomputed at every refresh.")
     st.markdown("\n".join(f"- {line}" for line in key_findings(health)))
 
 # ---------- Funnel: how many coins survive each step ----------
@@ -412,8 +441,10 @@ if ready("labels"):
     labels_, values = zip(*stages)
     blues = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96"][: len(values)]
     fig = go.Figure(go.Funnel(y=list(labels_), x=list(values), marker={"color": blues},
-                              textinfo="value", textposition="auto", hovertemplate="%{y}: %{x}<extra></extra>"))
-    fig.update_layout(height=80 + 55 * len(values), margin=dict(l=10, r=10, t=10, b=10))
+                              textinfo="value", textposition="auto", textfont=dict(size=18),
+                              hovertemplate="%{y}: %{x}<extra></extra>"))
+    fig.update_layout(height=90 + 62 * len(values), margin=dict(l=10, r=10, t=10, b=10),
+                      yaxis=dict(tickfont=dict(size=15, color="#1f1f1f")))
     st.plotly_chart(fig, width="stretch")
     st.caption(CG_CREDIT)
 else:
@@ -423,7 +454,13 @@ else:
 
 st.subheader("Health check: stablecoins on Solana")
 st.markdown(
-    f"Two checks are graded; together they decide whether a coin passes.\n\n"
+    "Two checks are graded, and a coin passes only when both are **Pass**: "
+    "**Price check** (did it stay at its target over the last year?) and "
+    "**Liquidity on Solana** (could you actually sell it on Solana?)."
+)
+with st.expander("How the grades work"):
+  st.markdown(
+    f""
     f"- **Price check**: on how many days of the last year was the coin more than {OFFPEG_BAND:.1%} away "
     f"from its target? Pass under {PEG_PASS:.0%} of days, Fail over {PEG_FAIL:.0%}. The target is $1 for USD "
     f"coins and that day's exchange rate for other currencies (derived from CoinGecko's bitcoin prices in each "
@@ -507,8 +544,9 @@ if health is not None:
     if "largest_unknown_pct" in t.columns:
         maybe_issuer = t[t["largest_unknown_pct"] > TREASURY_HINT]["symbol"].tolist()
         if maybe_issuer:
-            st.caption(f"Largest unidentified holder owns over {TREASURY_HINT}% of supply for: "
-                       + ", ".join(maybe_issuer) + ". This is often the issuer's own unlabeled treasury.")
+            with st.expander(f"{len(maybe_issuer)} coins where one unidentified holder owns over {TREASURY_HINT}% "
+                             "of the supply"):
+                st.markdown(", ".join(maybe_issuer) + ". This is often the issuer's own unlabeled treasury.")
 else:
     st.info("The health table could not be built from the data snapshot.")
 
@@ -660,7 +698,9 @@ if health is not None and "exit_status" in health.columns:
     cols = st.columns(4)
     for col, (title, color, meaning, g) in zip(cols, groups):
         with col.container(border=True):
-            st.markdown(f"**:{color}[{title}]**  \n:{color}[**{len(g)}**] coin{'' if len(g) == 1 else 's'}")
+            st.markdown(f"<span style='font-size:1.15rem;font-weight:700;color:{HEX[color]}'>{title}</span><br>"
+                        f"<span class='big-count' style='color:{HEX[color]}'>{len(g)}</span> "
+                        f"coin{'' if len(g) == 1 else 's'}", unsafe_allow_html=True)
             st.caption(meaning)
             g = g.sort_values("largest_unknown_usd", ascending=False)
             st.markdown("  \n".join(f"{r.symbol}: wallet {money(r.largest_unknown_usd)}" for r in g.itertuples())
