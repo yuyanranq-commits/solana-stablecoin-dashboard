@@ -32,6 +32,7 @@ OFFPEG_BAND = 0.005                          # a day is off target if the price 
 TREASURY_HINT = 30                           # largest unidentified holder above this % of supply may be the issuer
 RETAIL_MIN_OUT = 98                          # selling $100 through Jupiter must return at least $98
                                              # (the same 2% yardstick), otherwise liquidity fails
+SINGLE_WALLET = 90                           # one unidentified wallet above this % of supply = mostly one wallet
 MIN_DAYS = 30                                # fewer days of price history than this: too new to judge
 MIN_MEDIAN_VOLUME = 100_000                  # 90-day median daily volume (USD) needed to grade the peg
                                              # (the median daily value traded S&P's digital asset indices have long required)
@@ -223,7 +224,10 @@ def price_reason(r):
 
 
 def liquidity_reason(r):
-    text = f"{money(r['exit_liquidity_usd'])} on the side of its Solana pools that you can sell into."
+    if not r.get("pool_count"):
+        text = "It has no Solana DEX pool at all."
+    else:
+        text = f"{money(r['exit_liquidity_usd'])} on the side of its Solana pools that you can sell into."
     if r.get("retail_status") == "NO_ROUTE":
         text += " Jupiter found no way to sell even $100 of it."
     elif pd.notna(r.get("retail_usdc_out")):
@@ -298,8 +302,9 @@ if health is not None and ready("labels"):
                 c2.markdown(f"**Liquidity on Solana** {badge(r['liquidity_grade'])}  \n{liquidity_reason(r)}")
                 extra = []
                 if pd.notna(r.get("largest_unknown_pct")):
-                    extra.append(f"Largest unidentified holder: {r['largest_unknown_pct']:.1f}% of the Solana supply "
-                                 f"({money(r.get('largest_unknown_usd'))}).")
+                    usd = r.get("largest_unknown_usd")
+                    extra.append(f"Largest unidentified holder: {r['largest_unknown_pct']:.1f}% of the Solana supply"
+                                 + (f" ({money(usd)})." if pd.notna(usd) else "."))
                     if r.get("exit_status") == "OK" and pd.notna(r.get("exit_fraction_2pct")):
                         extra.append(f"In the stress test, {r['exit_fraction_2pct']:.0%} of that wallet could be "
                                      "sold within 2%.")
@@ -310,10 +315,52 @@ if health is not None and ready("labels"):
                 st.caption(" ".join(extra) + f" Stress test is not graded. · {links}")
             st.caption("Not a safety rating: reserves, redemption terms and contract risk are not checked.")
 
-# Key findings: written by hand in findings.md, each one backed by a number on this page
-if os.path.exists("findings.md"):
+# ---------- Key findings: computed from the current data, so they change with every refresh ----------
+def key_findings(h):
+    lt = h[~h["symbol"].isin(REFERENCE)]
+    n = len(lt)
+    out = []
+    ok = sorted(lt.loc[lt["all_pass"], "symbol"])
+    refs = sorted(h.loc[h["all_pass"] & h["symbol"].isin(REFERENCE), "symbol"])
+    out.append(f"**Only {len(ok)} of {n} long-tail stablecoins on Solana pass both checks**"
+               + (f": {', '.join(ok)}" if ok else "")
+               + (f" (plus the reference{'s' if len(refs) > 1 else ''} {' and '.join(refs)})." if refs else "."))
+    trap = lt[(lt["peg_grade"] == "Pass") & (lt["liquidity_grade"] == "Fail")]
+    if len(trap):
+        t = trap.sort_values("median_volume_90d", ascending=False).iloc[0]
+        where = ("yet has no Solana pool at all" if not t["pool_count"]
+                 else f"yet only {money(t['exit_liquidity_usd'])} sits on the side of its Solana pools you can sell into")
+        out.append(f"**A stable price does not mean you can sell.** {len(trap)} coin{'s' if len(trap) > 1 else ''} "
+                   f"pass the price check but fail liquidity on Solana. {t['symbol']} trades about "
+                   f"{money(t['median_volume_90d'])} a day across all markets, {where}.")
+    # Pool values are priced with the coin's own price, so skip coins whose price check failed or is too new
+    big = lt[(lt["pool_depth_usd"] >= 100_000) & ~lt["peg_grade"].isin(["Fail", "Too new"])].copy()
+    if len(big):
+        big["ratio"] = big["exit_liquidity_usd"] / big["pool_depth_usd"]
+        b = big.sort_values("ratio").iloc[0]
+        share = lt["exit_liquidity_usd"].sum() / lt["pool_depth_usd"].sum() if lt["pool_depth_usd"].sum() else 0
+        out.append(f"**Pool size overstates liquidity.** {b['symbol']}'s pools look like {money(b['pool_depth_usd'])}, "
+                   f"but the side you can sell into holds {money(b['exit_liquidity_usd'])}. Across all long-tail "
+                   f"coins, only about {share:.0%} of pool value is on the side you can sell into.")
+    thin = int((lt["peg_grade"] == "Thin trading").sum())
+    out.append(f"**{thin} of the {n} barely trade**: under {money(MIN_MEDIAN_VOLUME)} a day across all markets, "
+               "too little to trust their price.")
+    if "retail_status" in lt.columns:
+        nr = int((lt["retail_status"] == "NO_ROUTE").sum())
+        out.append(f"**{nr} of the {n} cannot be sold even for $100** through Jupiter, Solana's main swap router.")
+    if "largest_unknown_pct" in lt.columns:
+        one = sorted(lt.loc[lt["largest_unknown_pct"] > SINGLE_WALLET, "symbol"])
+        if one:
+            out.append(f"**For {len(one)} coin{'s' if len(one) > 1 else ''}, one unidentified wallet holds over "
+                       f"{SINGLE_WALLET}% of the Solana supply** ({', '.join(one)}), so very little is actually "
+                       "in circulation.")
+    return out
+
+
+if health is not None:
     st.subheader("Key findings")
-    st.markdown(open("findings.md", encoding="utf-8").read())
+    st.caption(f"Computed from the data updated {fetched}, and recomputed at every refresh.")
+    st.markdown("\n".join(f"- {line}" for line in key_findings(health)))
 
 # ---------- Funnel: how many coins survive each step ----------
 
@@ -487,7 +534,6 @@ else:
 # verified labels we cannot tell it apart from a whale, so the result is shown, not scored.
 
 EXIT_LEVELS = ["Under 1%", "1%", "10%", "25%", "50%", "100%"]  # bottom to top
-SINGLE_WALLET = 90  # one unidentified wallet above this % of supply: the Solana supply is mostly one wallet
 
 
 def exit_level(row):
@@ -574,7 +620,7 @@ else:
 
 # ---------- One coin ----------
 
-st.subheader("Look at one coin")
+st.subheader("One coin's year: when was it off target?")
 if ready("labels"):
     coins = df(con, f"""select symbol, treatment, currency from labels
                         where treatment in {GRADED_SQL} order by symbol""")
@@ -586,50 +632,78 @@ if ready("labels"):
     p = df(con, f"""
         select p.date, p.price_usd from price_history p join labels l on p.id = l.id
         where l.symbol = '{pick}' order by p.date""")
+    p["date"] = pd.to_datetime(p["date"])
     fig = go.Figure()
+    OFF = "#dc3c3d"
     if info["treatment"] == "yield":
+        p["line"] = p["price_usd"]
         p["previous_high"] = p["price_usd"].cummax()
-        fig.add_trace(go.Scatter(x=p["date"], y=p["previous_high"], mode="lines", name="Previous high",
+        p["off"] = p["price_usd"] < p["previous_high"] * (1 - OFFPEG_BAND)
+        fig.add_trace(go.Scatter(x=p["date"], y=p["previous_high"], mode="lines", name="Highest price so far",
                                  line={"width": 1, "color": "#9c9c9c", "dash": "dot"},
-                                 hovertemplate="%{x|%Y-%m-%d} high so far: $%{y:.4f}<extra></extra>"))
-        fig.add_trace(go.Scatter(x=p["date"], y=p["price_usd"], mode="lines", name=pick,
-                                 line={"width": 2, "color": SERIES_LONG_TAIL},
-                                 hovertemplate="%{x|%Y-%m-%d}: $%{y:.4f}<extra></extra>"))
-        y_title, note = "Price (USD)", "Yield-bearing: the price should only rise. Dotted line = highest price so far."
+                                 hovertemplate="%{x|%Y-%m-%d} highest so far: $%{y:.4f}<extra></extra>"))
+        y_title = "Price (USD)"
+        what = f"more than {OFFPEG_BAND:.1%} below its highest price so far"
+        guide = ("Blue line = daily price. Dotted line = highest price so far: a yield-bearing coin should only go "
+                 f"up, so dropping more than {OFFPEG_BAND:.1%} below that line counts as off target.")
     else:
         cur = info["currency"] if isinstance(info["currency"], str) and info["currency"] else "USD"
         try:
             fx = df(con, f"select date, usd_per_unit from fx_rates where currency = '{cur}'")
+            fx["date"] = pd.to_datetime(fx["date"])
         except Exception:
             fx = pd.DataFrame()
         if cur != "USD" and len(fx):
             p = p.merge(fx, on="date", how="inner")
-            p["ratio"] = p["price_usd"] / p["usd_per_unit"]
-            y_title = f"Price in {cur}"
-            note = f"Price divided by the day's USD per {cur} rate, so 1.000 = exactly on peg."
+            p["line"] = p["price_usd"] / p["usd_per_unit"]
+            y_title = f"Value in {cur} (target = 1)"
+            guide = (f"Blue line = the coin's daily value in {cur} (its USD price divided by that day's {cur} "
+                     f"rate), so 1.000 means exactly one {cur}.")
         else:
-            p["ratio"] = p["price_usd"]
-            y_title, note = "Price (USD)", "1.000 = exactly $1."
-        fig.add_hrect(y0=1 - OFFPEG_BAND, y1=1 + OFFPEG_BAND, fillcolor="#9c9c9c", opacity=0.15, line_width=0)
-        fig.add_trace(go.Scatter(x=p["date"], y=p["ratio"], mode="lines", name=pick,
-                                 line={"width": 2, "color": SERIES_LONG_TAIL},
-                                 hovertemplate="%{x|%Y-%m-%d}: %{y:.4f}<extra></extra>"))
-        note += f" Gray band = target ± {OFFPEG_BAND:.1%}."
+            p["line"] = p["price_usd"]
+            y_title = "Price (USD, target = $1)"
+            guide = "Blue line = daily price; 1.000 means exactly $1."
+        p["off"] = (p["line"] / 1 - 1).abs() > OFFPEG_BAND
+        fig.add_hrect(y0=1 - OFFPEG_BAND, y1=1 + OFFPEG_BAND, fillcolor="#0aac23", opacity=0.12, line_width=0)
+        what = f"more than {OFFPEG_BAND:.1%} away from its target"
+        guide += f" Green band = within {OFFPEG_BAND:.1%} of the target, which is fine."
+    fig.add_trace(go.Scatter(x=p["date"], y=p["line"], mode="lines", name=pick,
+                             line={"width": 2, "color": SERIES_LONG_TAIL},
+                             hovertemplate="%{x|%Y-%m-%d}: %{y:.4f}<extra></extra>"))
+    offd = p[p["off"]]
+    fig.add_trace(go.Scatter(x=offd["date"], y=offd["line"], mode="markers", name="Off target",
+                             marker={"size": 7, "color": OFF, "line": {"width": 1, "color": "white"}},
+                             hovertemplate="%{x|%Y-%m-%d}: %{y:.4f} (off target)<extra></extra>"))
+    n_off, n_days = int(p["off"].sum()), len(p)
+    months = p.assign(month=p["date"].dt.to_period("M").dt.to_timestamp()).groupby("month")["off"].sum()
+    worst = months.idxmax() if n_off else None
+    summary = f"**{pick}** was {what} on **{n_off} of {n_days} days**"
+    if n_days:
+        share = n_off / n_days
+        summary += " (under 1%)." if 0 < share < 0.01 else f" ({share:.0%})."
+    else:
+        summary += "."
+    if worst is not None:
+        k = int(months.max())
+        summary += f" Worst month: **{worst:%b %Y}**, {k} day{'' if k == 1 else 's'} off target."
+    else:
+        summary += " It stayed on target every day."
+    st.markdown(summary)
     fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10), showlegend=False,
-                      yaxis=dict(title=y_title, tickformat=".3f"), hovermode="x unified")
+                      yaxis=dict(title=y_title, tickformat=".3f"), hovermode="closest")
     st.plotly_chart(fig, width="stretch")
-    st.caption(note + " " + CG_CREDIT)
+    st.caption(guide + " Red dots = days off target. " + CG_CREDIT)
 
-    if ready("peg_monthly") and info["treatment"] != "yield":
-        m = df(con, f"select month, offpeg_days, change from peg_monthly where symbol = '{pick}' order by month")
-        if len(m) and m["offpeg_days"].sum() > 0:
-            fig = go.Figure(go.Bar(x=m["month"], y=m["offpeg_days"], marker_color=SERIES_LONG_TAIL,
-                                   customdata=m["change"],
-                                   hovertemplate="%{x|%Y-%m}: %{y} off-target days (change %{customdata:+})<extra></extra>"))
-            fig.update_layout(height=240, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Off-target days")
-            st.plotly_chart(fig, width="stretch")
-        elif len(m):
-            st.caption("No off-target days in any month.")
+    if n_off:
+        mm = months.reset_index()
+        fig = go.Figure(go.Bar(x=mm["month"], y=mm["off"], marker_color=OFF, text=mm["off"].astype(int),
+                               textposition="outside",
+                               hovertemplate="%{x|%b %Y}: %{y} of the month's days off target<extra></extra>"))
+        fig.update_layout(height=230, margin=dict(l=10, r=10, t=30, b=10),
+                          title=dict(text="Days off target in each month (a full bar = the whole month)",
+                                     font=dict(size=14)),
+                          yaxis=dict(range=[0, 33], title="Days", dtick=10), xaxis=dict(dtick="M1", tickformat="%b %y"))
+        st.plotly_chart(fig, width="stretch")
 
 # ---------- Coins left out, and why (so nothing is dropped silently) ----------
 

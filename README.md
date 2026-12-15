@@ -22,7 +22,7 @@ Anyone about to hold, or be paid in, a long-tail stablecoin on Solana: a DAO tre
 - **EURCV** trades about **$28M a day** across all markets, yet has **no Solana pool**.
 - **32 of the 62** trade less than $100K a day anywhere; **20 of the 62** cannot be sold even for $100 through Jupiter.
 
-All counts are out of the 62 long-tail coins checked (64 including the references USDC and USDT). The app shows the current numbers, with the time of the last data refresh at the top of the page; the list above is a dated snapshot.
+All counts are out of the 62 long-tail coins checked (64 including the references USDC and USDT). The app recomputes its key findings from the latest data at every refresh and shows the refresh time at the top of the page; the list above is a dated snapshot.
 
 ## Screenshots
 
@@ -59,7 +59,7 @@ Streamlit app
 1. **Which coins.** Every coin in CoinGecko's stablecoin category that lists a Solana address. No market-cap cut-off, so coins that already lost their peg stay in (no survivorship bias). Each coin's treatment (USD, other currency, yield-bearing, or left out with a reason) comes from CoinGecko's official categories plus a manual review in `review.csv`. A newly listed coin that has not been reviewed is shown as "not reviewed yet", never dropped silently.
 2. **Price check** (`sql/01_peg.sql`, `sql/05_drawdown.sql`). Share of days in the last year more than 0.5% away from the target. The target is $1 for USD coins and that day's exchange rate for other currencies; yield-bearing coins are compared with their own previous high, since they are meant to rise.
 3. **Liquidity on Solana** (`sql/03_liquidity.sql`). A pool holds two coins, and a seller can only take the other one, so only the other side of each pool counts (exit liquidity). Exit liquidity is the size of what is there to sell into, not an amount you are guaranteed to receive at today's price; for a size-specific check, Jupiter is asked what a real $100 sale returns.
-4. **Who holds it** (`sql/04_whales.sql`). CoinGecko provides the top 40 holders and address labels. I also check whether an address is off the Ed25519 curve to identify PDAs. This helps separate program-derived addresses from regular wallets, but does not tell me which program controls them or whether they are pools, vaults or escrows. The largest unidentified wallet is then tested against Jupiter: how much could it sell within 2% price impact? This is a hypothetical stress test, not a prediction of actual selling. It is shown separately and does not affect the grade.
+4. **Who holds it** (`sql/04_whales.sql`). CoinGecko's top 40 holders are split into labeled holders, program-controlled addresses (program-derived addresses, PDAs, which lie off the ed25519 curve: no private key exists for them, so only a program can move their tokens; this is a heuristic on the address itself, and which program it is, a pool or a vault, is not verified) and unidentified wallets. The largest unidentified wallet gets a stress test: how much of it Jupiter could sell within 2%. It tests a hypothetical sale and does not predict that anyone will sell; it is shown, not graded (see Limitations).
 5. **One row per coin** (`sql/06_health.sql`), then `app.py` assigns the grades.
 
 ## Grades and thresholds
@@ -131,18 +131,14 @@ python -m streamlit run app.py
 | `app.py` | Streamlit app: runs the SQL, grades, draws the page |
 | `review.csv` | Official CoinGecko labels plus the manual review of each coin |
 | `labels.py` | Rebuilds the official labels (writes `review_new.csv`, never overwrites the review) |
-| `findings.md` | Key findings shown at the top of the app |
 | `check_key.py`, `check_jupiter.py` | Quick checks that the CoinGecko key and the Jupiter API answer |
 
 ## Limitations
 
 - **Not a safety rating.** Reserves, redemption terms and smart-contract risk are not checked. Passing means no exit problem was found in this data, not that a coin is safe.
-- **Liquidity is Solana only.** A coin can trade well on other chains; exiting from Solana may require bridging or redeeming with the issuer.
-- **Quotes are snapshots.** Jupiter quotes are estimates at fetch time, not executed trades. Some pools may not be supported by Jupiter because of token restrictions or routing limits; when Jupiter finds no route, the coin fails the liquidity check, because a Solana user could not sell it through Jupiter at that moment.
-- **Exit liquidity does not account for slippage.** The value of the other side of a pool may overstate how much a seller can actually receive. Jupiter quotes provide a separate, size-specific estimate for a $100 sale and for the largest wallet's sale.
-- **Holder labels are CoinGecko beta data.** Off-curve addresses are treated as likely program-derived addresses (PDAs), but their controlling program and actual purpose are not verified. Unidentified holders may include issuers or custodians, not just individual wallets. The whale stress test is shown separately and does not affect the grade.
-- **Price and volume cover all markets, not only Solana.** A coin can look stable overall while its Solana pools trade at a different price.
-- **Daily prices.** The price check uses one price per day, so a depeg that starts and recovers within a single day can be missed.
-- **Coin types partly come from a manual review.** Which coins count as USD, other-currency or yield-bearing, and which are left out, starts from CoinGecko's categories and is then reviewed by hand; every decision and its reason is in `review.csv`.
-- **Thresholds are research-defined.** The cut-offs (1% / 5% of days, $1M / $100K exit liquidity, $98 for a $100 sale) are judgment calls, not industry standards. They sit at the top of `app.py`, so anyone can change them and see how the results move.
-- **Data gaps.** CoinGecko occasionally returns no pools for a coin in a particular fetch. That snapshot then shows no exit liquidity and a liquidity Fail for the coin, which does not necessarily mean the coin has no liquidity; the result may change at the next refresh.
+- **Liquidity is Solana only.** A coin can trade well on other chains; leaving from Solana then means bridging or redeeming with the issuer.
+- **Quotes are snapshots.** Jupiter quotes are estimates at fetch time, not executed trades. Some coins have pools that Jupiter does not route (for example tokens with transfer restrictions); they are graded as Jupiter sees them.
+- **Exit liquidity ignores slippage inside a pool.** The other side of a pool is an upper bound; the $100 quote and the stress test add real prices.
+- **Holder labels are CoinGecko beta data.** A program-controlled address is a pool, vault or escrow by its address type, not verified which. An unidentified holder is not assumed to be malicious; for large coins it is often the issuer or a custodian, which is why the stress test is not graded.
+- **Price and volume cover all markets**, not only Solana.
+- **Data gaps.** CoinGecko occasionally returns no pools for a coin in one run; that coin then shows no exit liquidity until the next run.
