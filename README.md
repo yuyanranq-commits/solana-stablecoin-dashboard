@@ -8,7 +8,7 @@
 
 Data by [CoinGecko API](https://www.coingecko.com/en/api).
 
-![Key findings and funnel](docs/1_findings_funnel.png)
+![Key findings and funnel](https://youtu.be/p8wVhWoE5vo).
 
 ## Who it is for
 
